@@ -7,16 +7,17 @@ const path = require('path');
 const crypto = require('crypto');
 const { ROUTES_SEED, BUSES_SEED, DRIVERS: DRIVERS_SEED } = require('./data');
 
-const VERSION = 'v2.1';
+const VERSION = 'v2.2';
 const PORT = process.env.PORT || 3000;
 const SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
 const SIMULATE = process.env.SIMULATE !== '0';
 const NOMINATIM = process.env.NOMINATIM_URL || 'https://nominatim.openstreetmap.org';
-const OVERPASS = process.env.OVERPASS_URL || 'https://overpass-api.de/api/interpreter';
+const OVERPASS_LIST = process.env.OVERPASS_URL ? [process.env.OVERPASS_URL] : ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+const PHOTON = process.env.PHOTON_URL || 'https://photon.komoot.io';
 const OSRM = process.env.OSRM_URL || 'https://router.project-osrm.org';
 const NOMINATIM_GAP_MS = process.env.NOMINATIM_URL ? 0 : 1100; // public Nominatim allows ~1 request/second
-const UA = 'SmartBus-MVP/0.2 (self-hosted)';
+const UA = 'SmartBus-MVP/2.2 (+https://github.com/kavya-kurmala/smartbus)' + (process.env.CONTACT_EMAIL ? ` ${process.env.CONTACT_EMAIL}` : '');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const SCHEDULE_KMH = 35;
 const STALE_MS = 60000;
@@ -73,22 +74,44 @@ function nominatim(pathAndQuery) {
   nomChain = run.catch(() => {}).then(() => sleep(NOMINATIM_GAP_MS));
   return run;
 }
-function overpass(query) {
-  return fetchJSON(OVERPASS, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(query), timeout: 25000 });
+async function overpass(query) {
+  let last;
+  for (const url of OVERPASS_LIST) {
+    try { return await fetchJSON(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'data=' + encodeURIComponent(query), timeout: 25000 }); }
+    catch (e) { last = e; }
+  }
+  throw last;
 }
 const shortName = (r) => r.name || (r.display_name || '').split(',')[0] || 'Unnamed place';
+async function photonSearch(q, near) {
+  const j = await fetchJSON(`${PHOTON}/api/?q=${encodeURIComponent(q)}&limit=6${near ? `&lat=${near.lat}&lon=${near.lng}` : ''}`);
+  return (j.features || []).map(f => {
+    const p = f.properties || {}, [lng, lat] = f.geometry.coordinates;
+    const label = [p.name, p.street, p.district, p.city, p.state, p.country].filter(Boolean).join(', ');
+    return { name: p.name || p.street || p.city || label, label, lat, lng };
+  });
+}
 async function geocode(q, near) {
   let qs = `/search?format=jsonv2&limit=6&q=${encodeURIComponent(q)}`;
   if (near) { const d = 0.5; qs += `&viewbox=${near.lng - d},${near.lat + d},${near.lng + d},${near.lat - d}`; } // bias, not bounded
-  const key = 'g:' + qs;
-  return cached(key, 10 * 60000, async () => (await nominatim(qs)).map(r => ({ name: shortName(r), label: r.display_name, lat: +r.lat, lng: +r.lon })));
+  return cached('g:' + qs, 10 * 60000, async () => {
+    let res = [], errs = [];
+    try { res = (await nominatim(qs)).map(r => ({ name: shortName(r), label: r.display_name, lat: +r.lat, lng: +r.lon })); } catch (e) { errs.push('nominatim: ' + e.message); }
+    if (!res.length) { try { res = await photonSearch(q, near); } catch (e) { errs.push('photon: ' + e.message); } }
+    if (!res.length && errs.length >= 2) throw new Error(errs.join('; '));
+    return res;
+  });
 }
 async function reverseGeocode(lat, lng) {
-  const key = `r:${lat.toFixed(4)},${lng.toFixed(4)}`;
-  return cached(key, 30 * 60000, async () => {
-    const r = await nominatim(`/reverse?format=jsonv2&zoom=17&lat=${lat}&lon=${lng}`);
-    const a = r.address || {};
-    return { name: r.name || a.road || a.neighbourhood || a.suburb || a.village || a.town || a.city || shortName(r), label: r.display_name || '' };
+  return cached(`r:${lat.toFixed(4)},${lng.toFixed(4)}`, 30 * 60000, async () => {
+    try {
+      const r = await nominatim(`/reverse?format=jsonv2&zoom=17&lat=${lat}&lon=${lng}`), a = r.address || {};
+      return { name: r.name || a.road || a.neighbourhood || a.suburb || a.village || a.town || a.city || shortName(r), label: r.display_name || '' };
+    } catch (e1) {
+      const j = await fetchJSON(`${PHOTON}/reverse?lat=${lat}&lon=${lng}`), p = (j.features && j.features[0] && j.features[0].properties) || {};
+      const name = p.name || p.street || p.district || p.city || 'Your location';
+      return { name, label: [p.name, p.city, p.state].filter(Boolean).join(', ') };
+    }
   });
 }
 async function nearbyStops(lat, lng, radiusM) {
@@ -355,7 +378,7 @@ function readBody(req) {
 }
 const authOf = req => verify((req.headers.authorization || '').replace(/^Bearer /, ''));
 const clean = (s, n) => String(s ?? '').replace(/[<>]/g, '').trim().slice(0, n);
-const mapErr = (res, e) => json(res, 502, { error: 'Map service unavailable, try again in a moment.', detail: e.message });
+const mapErr = (res, e) => { console.warn('map service error:', e.message); json(res, 502, { error: 'Map service unavailable (' + String(e.message).slice(0, 120) + '). Try again in a moment.' }); };
 
 const handler = async (req, res) => {
   const url = new URL(req.url, 'http://x');
