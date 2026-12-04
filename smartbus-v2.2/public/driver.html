@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmartBus Driver</title>
+<style>
+:root{--g:#0b6e4f;--ink:#14201b;--mut:#62706a;--line:#e3e9e6;--bg:#f5f7f6;--card:#fff}
+@media (prefers-color-scheme:dark){:root{--g:#34c38f;--ink:#e8f1ed;--mut:#93a39b;--line:#25332d;--bg:#0e1512;--card:#16201b}}
+*{box-sizing:border-box}body{margin:0;font:16px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+main{max-width:480px;margin:0 auto;padding:16px}h1{font-size:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
+input,select{width:100%;padding:14px;border:1px solid var(--line);border-radius:10px;font:inherit;background:var(--bg);color:var(--ink);margin:6px 0 12px}
+button{width:100%;padding:16px;border:0;border-radius:12px;font:inherit;font-weight:700;background:var(--g);color:#fff;cursor:pointer;margin-bottom:8px}
+@media (prefers-color-scheme:dark){button{color:#06281d}}
+button.red{background:#b91c1c;color:#fff}button.alt{background:var(--line);color:var(--ink)}button:disabled{opacity:.5}
+.meta{color:var(--mut);font-size:14px}.hide{display:none}.live{color:#16a34a;font-weight:700}.err{color:#b91c1c}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px}label{font-size:13px;color:var(--mut)}
+.sug{list-style:none;margin:-8px 0 12px;padding:0;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}.sug:empty{display:none}
+.sug li{padding:10px 12px;cursor:pointer;border-bottom:1px solid var(--line)}.sug li:last-child{border:0}.sug small{display:block;color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chk{display:flex;gap:8px;align-items:center}.chk input{width:auto;margin:0}
+</style></head><body><main>
+<h1>🚌 SmartBus Driver <small style="font-weight:400;font-size:11px;opacity:.7">v2.1</small></h1>
+<div id="secure" class="card err hide">⚠️ This page is on plain http, so your phone will block GPS. Open SmartBus through an https link (see README). You can still use Test mode.</div>
+
+<div id="login" class="card">
+  <label>Driver ID</label><input id="did" placeholder="e.g. D204" autocomplete="username">
+  <label>PIN</label><input id="pin" type="password" autocomplete="current-password">
+  <button id="loginBtn">Log in</button><div id="lerr" class="err"></div>
+  <div class="meta">Demo account: D101 / 1234 · <a href="#" id="showReg">New driver? Register your bus</a></div>
+</div>
+
+<div id="reg" class="card hide">
+  <b>Register your bus</b>
+  <label>Your name</label><input id="rname" autocomplete="name">
+  <label>Bus registration number</label><input id="rplate" placeholder="e.g. TS09 AB 1234">
+  <label>Route number shown on the bus (optional)</label><input id="rnum" placeholder="e.g. 5K">
+  <label>PIN (4-8 digits)</label><input id="rpin" type="password" inputmode="numeric">
+  <button id="regBtn">Register</button><div id="rerr" class="err"></div>
+  <div class="meta"><a href="#" id="showLogin">Back to log in</a></div>
+</div>
+
+<div id="panel" class="hide">
+  <div class="card"><b id="who"></b><div class="meta" id="busInfo"></div><div class="meta" id="state" style="margin-top:8px"></div></div>
+
+  <div class="card" id="planner">
+    <b>Plan your trip</b>
+    <div id="presetBox" class="hide"><label>Demo route</label><select id="preset"><option value="">— or choose any place below —</option></select></div>
+    <label>Start</label>
+    <select id="fromMode"><option value="gps">My current location</option><option value="place">Another place…</option></select>
+    <div id="fromPlace" class="hide"><input id="fromQ" placeholder="Search start place" autocomplete="off"><ul class="sug" id="fromSug"></ul></div>
+    <label>Destination</label><input id="toQ" placeholder="Search destination (any town or city)" autocomplete="off"><ul class="sug" id="toSug"></ul>
+    <label>Route number (optional)</label><input id="num" placeholder="e.g. 5K">
+    <div id="planErr" class="err"></div>
+  </div>
+
+  <div class="card">
+    <button id="start">▶ Start journey &amp; share GPS</button>
+    <button id="end" class="alt hide">■ End journey</button>
+    <div class="meta" id="gps"></div>
+    <label class="chk" style="margin-top:10px"><input type="checkbox" id="fake"> Test mode: simulate GPS along the route</label>
+  </div>
+  <div class="card"><b>Report</b><div class="row" style="margin-top:8px">
+    <button class="red" data-k="breakdown">Breakdown</button><button class="red" data-k="emergency">Emergency</button>
+    <button class="alt" data-k="diversion">Diversion</button><button class="alt" id="clear">Clear alert</button></div></div>
+  <button class="alt" id="logout">Log out</button>
+</div>
+<script>
+const $ = s => document.querySelector(s);
+if (!window.isSecureContext) document.addEventListener('DOMContentLoaded', () => $('#secure').classList.remove('hide'));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let token = null, watchId = null, fakeTimer = null, busData = null, here = null;
+const pick = { from: null, to: null };
+const api = async (p, body) => { const r = await fetch(p, { method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined }); const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j };
+
+$('#showReg').onclick = e => { e.preventDefault(); $('#login').classList.add('hide'); $('#reg').classList.remove('hide') };
+$('#showLogin').onclick = e => { e.preventDefault(); $('#reg').classList.add('hide'); $('#login').classList.remove('hide') };
+$('#regBtn').onclick = async () => {
+  try {
+    const r = await api('/api/driver/register', { name: $('#rname').value, plate: $('#rplate').value, number: $('#rnum').value, pin: $('#rpin').value });
+    $('#reg').classList.add('hide'); $('#login').classList.remove('hide'); $('#did').value = r.driverId; $('#pin').value = '';
+    $('#lerr').innerHTML = `<span class="live">Registered! Your driver ID is <b>${esc(r.driverId)}</b>. Note it down, then log in with your PIN.</span>`;
+  } catch (e) { $('#rerr').textContent = e.message }
+};
+$('#loginBtn').onclick = async () => {
+  try {
+    const r = await api('/api/driver/login', { driverId: $('#did').value.trim(), pin: $('#pin').value });
+    token = r.token; $('#login').classList.add('hide'); $('#panel').classList.remove('hide');
+    $('#who').textContent = r.name; $('#busInfo').textContent = `${r.bus.plate}${r.bus.number ? ' · route ' + r.bus.number : ''}`;
+    $('#num').value = r.bus.number || '';
+    if (r.bus.presets.length) { $('#presetBox').classList.remove('hide'); r.bus.presets.forEach(p => $('#preset').add(new Option(p.name, p.id))) }
+    refresh();
+  } catch (e) { $('#lerr').textContent = e.message }
+};
+async function refresh() { try { busData = await api('/api/driver/status'); $('#state').textContent = busData.status === 'not_started' ? 'No trip started yet.' : `${busData.routeName} · ${busData.label} · next: ${busData.nextStop ? busData.nextStop.name : '—'} · ${busData.remainingKm} km left` } catch {} }
+setInterval(() => token && refresh(), 5000);
+
+// place search (typeahead)
+function typeahead(input, list, onPick) {
+  let timer, seq = 0;
+  input.addEventListener('input', () => {
+    onPick(null); clearTimeout(timer); const q = input.value.trim(); if (q.length < 3) { list.innerHTML = ''; return }
+    timer = setTimeout(async () => {
+      const my = ++seq; try {
+        const r = await api(`/api/geocode?q=${encodeURIComponent(q)}${here ? `&lat=${here.lat}&lng=${here.lng}` : ''}`); if (my !== seq) return;
+        list.innerHTML = r.length ? r.map((p, i) => `<li data-i="${i}"><b>${esc(p.name)}</b><small>${esc(p.label)}</small></li>`).join('') : '<li class="meta">No places found</li>';
+        list.querySelectorAll('[data-i]').forEach(li => li.onclick = () => { const p = r[li.dataset.i]; input.value = p.name; list.innerHTML = ''; onPick({ lat: p.lat, lng: p.lng, name: p.name }) });
+      } catch (e) { list.innerHTML = `<li class="meta">${esc(e.message)}</li>` }
+    }, 400);
+  });
+}
+typeahead($('#toQ'), $('#toSug'), p => pick.to = p);
+typeahead($('#fromQ'), $('#fromSug'), p => pick.from = p);
+$('#fromMode').onchange = e => $('#fromPlace').classList.toggle('hide', e.target.value !== 'place');
+$('#preset').onchange = e => { const on = !e.target.value; $('#fromMode').disabled = !on; $('#toQ').disabled = !on };
+
+const getPos = () => new Promise((res, rej) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lng: p.coords.longitude }), e => rej(new Error(window.isSecureContext ? 'Could not get your location: ' + e.message + '. Allow location permission and turn on GPS.' : 'GPS is blocked because this page is plain http. Use an https link, or pick "Another place" for the start.')), { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 }) : rej(new Error('GPS not supported on this device')));
+
+async function send(lat, lng, speed) {
+  try { const r = await api('/api/driver/location', { lat, lng, speedKmh: speed }); $('#gps').innerHTML = `<span class="live">● Live</span> ${lat.toFixed(5)}, ${lng.toFixed(5)}${r.offRoute ? ' <span class="err">(off route)</span>' : ''}`; }
+  catch (e) { $('#gps').innerHTML = `<span class="err">${esc(e.message)}</span>` }
+}
+function startGps() {
+  stopGps();
+  if ($('#fake').checked) {
+    // walk along the road geometry at ~60 km/h (sped up) so you can watch the bus move
+    const pts = busData.polyline, cum = [0];
+    const km = (a, b) => Math.hypot((b[0] - a[0]) * 111, (b[1] - a[1]) * 111 * Math.cos(a[0] * Math.PI / 180));
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + km(pts[i - 1], pts[i]));
+    let d = 0;
+    fakeTimer = setInterval(() => {
+      d += 0.05; if (d >= cum[cum.length - 1]) { send(pts[pts.length - 1][0], pts[pts.length - 1][1], 15); return stopGps() }
+      let i = 1; while (cum[i] < d) i++;
+      const t = (d - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1);
+      send(pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * t, pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * t, 60 / 3.6);
+    }, 1000);
+  } else if (navigator.geolocation) {
+    watchId = navigator.geolocation.watchPosition(p => send(p.coords.latitude, p.coords.longitude, p.coords.speed ?? undefined),
+      e => $('#gps').innerHTML = `<span class="err">GPS error: ${esc(e.message)}</span>`, { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 });
+  } else $('#gps').textContent = 'GPS not supported on this device.';
+}
+function stopGps() { if (watchId != null) navigator.geolocation.clearWatch(watchId); if (fakeTimer) clearInterval(fakeTimer); watchId = fakeTimer = null }
+
+$('#start').onclick = async () => {
+  $('#planErr').textContent = '';
+  const btn = $('#start'); btn.disabled = true; btn.textContent = 'Preparing route…';
+  try {
+    let body;
+    if ($('#preset').value) body = { routeId: $('#preset').value };
+    else {
+      if (!pick.to) throw new Error('Pick your destination from the suggestions.');
+      let from;
+      if ($('#fromMode').value === 'gps') {
+        here = await getPos(); from = { ...here, name: 'My location' };
+        try { const r = await api(`/api/reverse?lat=${here.lat}&lng=${here.lng}`); from.name = r.name } catch {}
+      } else { if (!pick.from) throw new Error('Pick your start place from the suggestions.'); from = pick.from }
+      body = { from, to: pick.to, number: $('#num').value };
+    }
+    busData = await api('/api/driver/start', body);
+    $('#start').classList.add('hide'); $('#end').classList.remove('hide'); $('#planner').classList.add('hide'); startGps(); refresh();
+  } catch (e) { $('#planErr').textContent = e.message }
+  btn.disabled = false; btn.textContent = '▶ Start journey & share GPS';
+};
+$('#end').onclick = async () => { stopGps(); await api('/api/driver/end', {}); $('#end').classList.add('hide'); $('#start').classList.remove('hide'); $('#planner').classList.remove('hide'); $('#gps').textContent = 'Journey ended.'; refresh() };
+document.querySelectorAll('[data-k]').forEach(b => b.onclick = async () => { const note = prompt('Add a short note (optional)') || ''; try { await api('/api/driver/alert', { kind: b.dataset.k, note }); refresh() } catch (e) { alert(e.message) } });
+$('#clear').onclick = async () => { try { await api('/api/driver/alert', { kind: 'breakdown', clear: true }); refresh() } catch (e) { alert(e.message) } };
+$('#logout').onclick = () => { stopGps(); token = null; location.reload() };
+</script></main></body></html>

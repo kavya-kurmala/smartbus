@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmartBus Operator Dashboard</title>
+<style>
+:root{--g:#0b6e4f;--ink:#14201b;--mut:#62706a;--line:#e3e9e6;--bg:#f5f7f6;--card:#fff}
+@media (prefers-color-scheme:dark){:root{--g:#34c38f;--ink:#e8f1ed;--mut:#93a39b;--line:#25332d;--bg:#0e1512;--card:#16201b}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+main{max-width:980px;margin:0 auto;padding:16px}h1{font-size:20px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}.card b{font-size:26px;display:block}.card span{color:var(--mut);font-size:13px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);font-size:14px}th{color:var(--mut);font-weight:600;font-size:12px;text-transform:uppercase}
+.wrap{overflow-x:auto}input,button{padding:12px;border-radius:10px;border:1px solid var(--line);font:inherit}button{background:var(--g);color:#fff;border:0;font-weight:600;cursor:pointer}
+@media (prefers-color-scheme:dark){button{color:#06281d}}
+.late{color:#c2410c;font-weight:600}.bad{color:#b91c1c;font-weight:600}.ok{color:#15803d}.hide{display:none}
+</style></head><body><main>
+<h1>🚌 SmartBus – Operator dashboard</h1>
+<div id="login"><input id="pw" type="password" placeholder="Admin password"> <button id="go">Log in</button> <span id="err" class="bad"></span><div style="color:var(--mut);font-size:13px;margin-top:6px">Demo password: admin123 (set ADMIN_PASSWORD in production)</div></div>
+<div id="dash" class="hide">
+  <div class="cards" id="sum"></div>
+  <div class="wrap"><table><thead><tr><th>Bus</th><th>Route</th><th>Status</th><th>Next stop</th><th>Delay</th><th>Remaining</th><th>Speed</th><th>GPS</th></tr></thead><tbody id="rows"></tbody></table></div>
+</div>
+<script>
+const $ = s => document.querySelector(s); let token = null;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+$('#go').onclick = async () => {
+  const r = await fetch('/api/admin/login', { method: 'POST', body: JSON.stringify({ password: $('#pw').value }) }); const j = await r.json();
+  if (!r.ok) return $('#err').textContent = j.error; token = j.token; $('#login').classList.add('hide'); $('#dash').classList.remove('hide'); load(); setInterval(load, 3000);
+};
+async function load() {
+  const r = await fetch('/api/admin/fleet', { headers: { Authorization: 'Bearer ' + token } }); if (!r.ok) return location.reload(); const { summary: s, fleet } = await r.json();
+  $('#sum').innerHTML = [['Fleet', s.total], ['Running', s.running], ['Delayed', s.delayed], ['Alerts', s.alerts]].map(([k, v]) => `<div class="card"><b>${v}</b><span>${k}</span></div>`).join('');
+  $('#rows').innerHTML = fleet.map(b => `<tr><td><b>${esc(b.number)}</b> · ${esc(b.plate)}<br><span style="color:var(--mut)">${esc(b.type)}</span></td><td>${esc(b.routeName)}</td>
+    <td class="${b.alert ? 'bad' : b.delayMin > 3 ? 'late' : 'ok'}">${esc(b.label)}${b.alert ? '<br>' + esc(b.alert.note || '') : ''}</td><td>${b.nextStop ? esc(b.nextStop.name) : '—'}</td>
+    <td>${b.status === 'running' ? b.delayMin + ' min' : '—'}</td><td>${b.remainingKm} km</td><td>${b.speedKmh} km/h</td>
+    <td>${b.driverOnline ? 'Driver app' : b.status === 'running' ? 'Simulated' : '—'}${b.stale ? ' <span class="bad">(lost)</span>' : ''}</td></tr>`).join('');
+}
+</script></main></body></html>

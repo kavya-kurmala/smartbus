@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b6e4f">
+<title>SmartBus – Live Bus Tracking</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--g:#0b6e4f;--g2:#e6f4ee;--ink:#14201b;--mut:#62706a;--line:#e3e9e6;--bg:#f5f7f6;--card:#fff;--warn:#c2410c;--bad:#b91c1c;--ok:#15803d}
+@media (prefers-color-scheme:dark){:root{--g:#34c38f;--g2:#12332a;--ink:#e8f1ed;--mut:#93a39b;--line:#25332d;--bg:#0e1512;--card:#16201b;--warn:#fb923c;--bad:#f87171;--ok:#4ade80}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--g);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:1000}
+@media (prefers-color-scheme:dark){header{color:#06281d}}
+header h1{font-size:18px;margin:0;flex:1}header a,header button{color:inherit;background:none;border:0;font:inherit;cursor:pointer;text-decoration:none;opacity:.9}
+main{max-width:720px;margin:0 auto;padding:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+label{display:block;font-size:12px;color:var(--mut);margin:0 0 4px}
+input,select{width:100%;padding:12px;border:1px solid var(--line);border-radius:10px;font:inherit;background:var(--bg);color:var(--ink)}
+.row{display:flex;gap:8px;align-items:flex-end}.row>*{flex:1}.row>.sm{flex:0 0 auto}
+.btn{background:var(--g);color:#fff;border:0;border-radius:10px;padding:12px 16px;font:inherit;font-weight:600;cursor:pointer;width:100%}
+@media (prefers-color-scheme:dark){.btn{color:#06281d}}
+.btn.ghost{background:var(--g2);color:var(--g)}.btn.sm{width:auto;padding:12px}
+h2{font-size:14px;color:var(--mut);margin:20px 0 8px;text-transform:uppercase;letter-spacing:.04em}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chip{background:var(--card);border:1px solid var(--line);padding:8px 12px;border-radius:99px;cursor:pointer;font-size:14px}
+.res{cursor:pointer}.res .top{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.num{background:var(--g);color:#fff;font-weight:700;border-radius:8px;padding:2px 10px;margin-right:8px}@media (prefers-color-scheme:dark){.num{color:#06281d}}
+.pill{font-size:12px;font-weight:600;padding:3px 9px;border-radius:99px;white-space:nowrap}
+.ok{background:#dcfce7;color:#166534}.late{background:#ffedd5;color:#9a3412}.bad{background:#fee2e2;color:#991b1b}.idle{background:var(--line);color:var(--mut)}
+@media (prefers-color-scheme:dark){.ok{background:#12351f;color:#86efac}.late{background:#3a2210;color:#fdba74}.bad{background:#3b1414;color:#fca5a5}}
+.meta{color:var(--mut);font-size:13px;margin-top:6px;display:flex;flex-wrap:wrap;gap:4px 14px}
+.big{font-size:26px;font-weight:700}
+#map{height:46vh;min-height:300px;border-radius:14px;border:1px solid var(--line);margin-bottom:12px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;text-align:center}.stats div{background:var(--bg);border-radius:10px;padding:10px 4px}.stats b{display:block;font-size:17px}.stats span{font-size:11px;color:var(--mut)}
+.tl{list-style:none;margin:0;padding:0}.tl li{display:flex;gap:12px;padding:10px 0;position:relative}
+.tl li:before{content:"";position:absolute;left:7px;top:26px;bottom:-10px;width:2px;background:var(--line)}.tl li:last-child:before{display:none}
+.dot{width:16px;height:16px;border-radius:50%;border:3px solid var(--line);background:var(--card);flex:none;margin-top:2px;z-index:1}
+.tl .done .dot{background:var(--g);border-color:var(--g)}.tl .next .dot{border-color:var(--g);box-shadow:0 0 0 4px var(--g2)}.tl .done{color:var(--mut)}
+.tl .grow{flex:1}.tl .t{text-align:right;font-variant-numeric:tabular-nums}.tl small{color:var(--mut);display:block}
+.alert{background:#fee2e2;color:#991b1b;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-weight:600}
+.empty{text-align:center;color:var(--mut);padding:28px 8px}.bus-ico{background:var(--g);color:#fff;border:3px solid #fff;border-radius:50%;width:34px;height:34px;display:grid;place-items:center;font-size:17px;box-shadow:0 2px 6px #0006}
+.back{background:none;border:0;color:var(--g);font:inherit;font-weight:600;cursor:pointer;padding:0 0 12px}
+.ta{position:relative}.sug{list-style:none;margin:4px 0 0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}.sug:empty{display:none}
+.sug li{padding:10px 12px;cursor:pointer;border-bottom:1px solid var(--line)}.sug li:last-child{border:0}.sug li small{display:block;color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.live{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ef4444;margin-right:6px;animation:p 1.2s infinite}@keyframes p{50%{opacity:.2}}
+</style>
+</head>
+<body>
+<header><h1>🚌 SmartBus <small style="font-weight:400;font-size:11px;opacity:.7">v2.1</small></h1><a href="/driver">Driver</a><a href="/admin">Admin</a></header>
+<main id="app"></main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $ = s => document.querySelector(s), app = $('#app');
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d } catch { return d } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }
+};
+const fmtT = ms => ms ? new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '—';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pillCls = b => b.alert || b.stale ? 'bad' : b.status !== 'running' ? 'idle' : b.delayMin > 3 ? 'late' : 'ok';
+const ago = ms => { const s = Math.max(0, Math.round((Date.now() - ms) / 1000)); return s < 60 ? s + 's ago' : Math.round(s / 60) + ' min ago' };
+const etaIn = ms => { if (!ms) return '—'; const m = Math.round((ms - Date.now()) / 60000); return m <= 0 ? 'Arriving' : m < 60 ? m + ' min' : Math.floor(m / 60) + 'h ' + (m % 60) + 'm' };
+
+let es = null, map = null, trackStops = [];
+const stopById = id => trackStops.find(s => s.id === id);
+
+async function api(p) { const r = await fetch(p); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status); return r.json(); }
+function closeStream() { if (es) { es.close(); es = null } if (map) { map.remove(); map = null } }
+
+// ---------- HOME ----------
+let here = null; // user's current location
+let hereErr = null;
+const getHere = () => new Promise(res => {
+  if (here) return res(here);
+  if (!window.isSecureContext) { hereErr = 'insecure'; return res(null) }
+  if (!navigator.geolocation) { hereErr = 'unsupported'; return res(null) }
+  navigator.geolocation.getCurrentPosition(p => { here = { lat: p.coords.latitude, lng: p.coords.longitude }; hereErr = null; res(here) },
+    e => { hereErr = e.code === 1 ? 'denied' : e.code === 2 ? 'unavailable' : 'timeout'; res(null) },
+    { enableHighAccuracy: false, timeout: 20000, maximumAge: 120000 });
+});
+const hereMsg = () => ({
+  insecure: 'Your browser blocks location on this address because it is plain http. Open SmartBus through an https link (see README), or type your place below.',
+  denied: 'Location permission was denied. Allow it in your browser/site settings and tap 📍 again, or type your place below.',
+  unavailable: 'Your phone could not find its location. Turn on Location/GPS and tap 📍 again, or type your place below.',
+  timeout: 'Finding your location took too long. Tap 📍 to try again, or type your place below.',
+  unsupported: 'This browser does not support location. Type your place below.'
+}[hereErr] || 'Location is off. Type a place below.');
+const ptStr = p => `${(+p.lat).toFixed(5)},${(+p.lng).toFixed(5)},${encodeURIComponent(p.name)}`;
+const parsePt = s => { const [lat, lng, ...n] = (s || '').split(','); const p = { lat: +lat, lng: +lng, name: decodeURIComponent(n.join(',')) || 'Selected place' }; return Number.isFinite(p.lat) && Number.isFinite(p.lng) ? p : null };
+const goResults = (f, t) => location.hash = `#/results?f=${ptStr(f)}&t=${ptStr(t)}`;
+
+function typeahead(input, list, onPick) {
+  let timer, seq = 0;
+  input.addEventListener('input', () => {
+    onPick(null); clearTimeout(timer); const q = input.value.trim();
+    if (q.length < 3) { list.innerHTML = ''; return }
+    timer = setTimeout(async () => {
+      const my = ++seq; list.innerHTML = '<li class="meta">Searching…</li>';
+      try {
+        const r = await api(`/api/geocode?q=${encodeURIComponent(q)}${here ? `&lat=${here.lat}&lng=${here.lng}` : ''}`);
+        if (my !== seq) return;
+        list.innerHTML = r.length ? r.map((p, i) => `<li data-i="${i}"><b>${esc(p.name)}</b><small>${esc(p.label)}</small></li>`).join('') : '<li class="meta">No places found. Try a more specific name.</li>';
+        list.querySelectorAll('[data-i]').forEach(li => li.onclick = () => { const p = r[li.dataset.i]; input.value = p.name; list.innerHTML = ''; onPick({ lat: p.lat, lng: p.lng, name: p.name }) });
+      } catch (e) { if (my === seq) list.innerHTML = `<li class="meta">${esc(e.message)}</li>` }
+    }, 400);
+  });
+}
+
+async function home() {
+  closeStream();
+  const recent = store.get('recent2', []), favs = store.get('favs2', []);
+  const pts = { from: null, to: null };
+  app.innerHTML = `
+  <div class="card">
+    <div class="row"><div class="ta"><label>From</label><input id="from" placeholder="Search any place, or use your location" autocomplete="off"><ul class="sug" id="sugF"></ul></div>
+      <button class="btn ghost sm" id="loc" title="Use my location" aria-label="Use my location">📍</button></div>
+    <div class="row" style="margin-top:8px"><div class="ta"><label>To</label><input id="to" placeholder="Where do you want to go?" autocomplete="off"><ul class="sug" id="sugT"></ul></div>
+      <button class="btn ghost sm" id="swap" title="Swap" aria-label="Swap">⇅</button></div>
+    <button class="btn" id="go" style="margin-top:12px">Search buses</button>
+    <div id="err" class="meta" style="color:var(--bad)"></div>
+  </div>
+  <h2>Buses coming to you</h2><div id="nearBuses"><div class="meta">Finding your location…</div></div>
+  <h2>Nearby bus stops</h2><div class="chips" id="near"><span class="meta">Locating…</span></div>
+  ${favs.length ? `<h2>Favourite routes</h2><div class="chips">${favs.map((f, i) => `<span class="chip" data-f="${i}">⭐ ${esc(f.from)} → ${esc(f.to)}</span>`).join('')}</div>` : ''}
+  ${recent.length ? `<h2>Recent searches</h2><div class="chips">${recent.map((f, i) => `<span class="chip" data-r="${i}">🕘 ${esc(f.from)} → ${esc(f.to)}</span>`).join('')}</div>` : ''}
+  <div class="meta" style="margin-top:20px">Places and stops come from OpenStreetMap. Buses appear when their drivers share live GPS.</div>`;
+  const fromEl = $('#from'), toEl = $('#to');
+  typeahead(fromEl, $('#sugF'), p => pts.from = p);
+  typeahead(toEl, $('#sugT'), p => pts.to = p);
+  const useHere = async () => {
+    const h = await getHere(); if (!h) return $('#err').textContent = hereMsg();
+    pts.from = { ...h, name: 'My location' }; fromEl.value = 'My location'; $('#sugF').innerHTML = ''; $('#err').textContent = '';
+    api(`/api/reverse?lat=${h.lat}&lng=${h.lng}`).then(r => { if (pts.from && pts.from.name === 'My location' && fromEl.value === 'My location') { pts.from.name = r.name; fromEl.value = r.name } }).catch(() => {});
+  };
+  $('#loc').onclick = useHere;
+  $('#swap').onclick = () => { [fromEl.value, toEl.value] = [toEl.value, fromEl.value]; [pts.from, pts.to] = [pts.to, pts.from] };
+  $('#go').onclick = () => {
+    if (!pts.from || !pts.to) return $('#err').textContent = 'Pick both places from the suggestion lists.';
+    goResults(pts.from, pts.to);
+  };
+  app.querySelectorAll('[data-f]').forEach(e => e.onclick = () => { const f = favs[e.dataset.f]; goResults(f.f, f.t) });
+  app.querySelectorAll('[data-r]').forEach(e => e.onclick = () => { const f = recent[e.dataset.r]; goResults(f.f, f.t) });
+
+  const h = await getHere();
+  if (!h) { $('#nearBuses').innerHTML = `<div class="alert" style="font-weight:500">${esc(hereMsg())}</div>`; $('#near').innerHTML = ''; return }
+  if (!$('#from').value) useHere();
+  const loadBuses = async () => {
+    const box = $('#nearBuses'); if (!box) return;
+    try {
+      const r = await api(`/api/nearby-buses?lat=${h.lat}&lng=${h.lng}`);
+      box.innerHTML = r.length ? r.map(b => `<div class="card res" data-b="${b.id}" data-s="${esc(b.boardStopId)}"><div class="top"><div><span class="num">${esc(b.number)}</span><b>${esc(b.routeName)}</b></div><span class="pill ${/Delayed/.test(b.label) ? 'late' : /lost|reported/.test(b.label) ? 'bad' : 'ok'}">${esc(b.label)}</span></div>
+        <div class="meta"><span><b>${etaIn(b.eta)}</b> to ${esc(b.boardStopName)}</span><span>${b.distanceKm} km away</span><span>🚶 ${b.walkM} m</span></div></div>`).join('')
+        : '<div class="meta">No live buses are heading your way right now.</div>';
+      box.querySelectorAll('[data-b]').forEach(e => e.onclick = () => location.hash = `#/bus/${e.dataset.b}?board=${encodeURIComponent(e.dataset.s)}`);
+    } catch { box.innerHTML = '<div class="meta">Could not load nearby buses.</div>' }
+  };
+  loadBuses(); const iv = setInterval(() => { if ($('#nearBuses')) loadBuses(); else clearInterval(iv) }, 10000);
+  try {
+    const st = await api(`/api/nearby-stops?lat=${h.lat}&lng=${h.lng}`);
+    $('#near').innerHTML = st.length ? st.slice(0, 8).map((s, i) => `<span class="chip" data-i="${i}">📍 ${esc(s.name)} · ${s.distanceKm} km</span>`).join('') : '<span class="meta">No bus stops mapped within 1.5 km.</span>';
+    $('#near').querySelectorAll('[data-i]').forEach(e => e.onclick = () => { const s = st[e.dataset.i]; pts.from = { lat: s.lat, lng: s.lng, name: s.name }; fromEl.value = s.name; toEl.focus() });
+  } catch { $('#near').innerHTML = '<span class="meta">Could not load nearby stops.</span>' }
+}
+
+// ---------- RESULTS ----------
+async function results(f, t) {
+  closeStream();
+  if (!f || !t) return location.hash = '#/';
+  const recent = store.get('recent2', []).filter(r => !(r.from === f.name && r.to === t.name));
+  recent.unshift({ from: f.name, to: t.name, f, t }); store.set('recent2', recent.slice(0, 5));
+  const isFav = () => store.get('favs2', []).some(x => x.from === f.name && x.to === t.name);
+  app.innerHTML = `<button class="back" onclick="location.hash='#/'">← Back</button>
+    <div class="card row" style="align-items:center"><div><b>${esc(f.name)}</b><br>→ <b>${esc(t.name)}</b></div><button class="btn ghost sm" id="fav"></button></div>
+    <div id="list"><div class="empty">Finding buses…</div></div>`;
+  const paintFav = () => $('#fav').textContent = isFav() ? '⭐ Saved' : '☆ Save';
+  paintFav();
+  $('#fav').onclick = () => { let fv = store.get('favs2', []); fv = isFav() ? fv.filter(x => !(x.from === f.name && x.to === t.name)) : [{ from: f.name, to: t.name, f, t }, ...fv]; store.set('favs2', fv); paintFav() };
+  const load = async () => {
+    const list = $('#list'); if (!list) return;
+    try {
+      const r = await api(`/api/search?fromLat=${f.lat}&fromLng=${f.lng}&toLat=${t.lat}&toLng=${t.lng}`);
+      list.innerHTML = r.length ? r.map(b => `
+        <div class="card res" data-b="${b.id}" data-s="${esc(b.boarding.id)}">
+          <div class="top"><div><span class="num">${esc(b.number)}</span><b>${esc(b.routeName)}</b></div><span class="pill ${/Delayed/.test(b.label) ? 'late' : /lost|reported/.test(b.label) ? 'bad' : 'ok'}">${esc(b.label)}</span></div>
+          <div class="big" style="margin-top:8px">${etaIn(b.boarding.eta)} <span class="meta" style="display:inline">to ${esc(b.boarding.name)} · ${b.boarding.distanceKm} km away</span></div>
+          <div class="meta"><span>🚶 ${b.boarding.walkM} m to board</span><span>Arrives ${fmtT(b.destination.eta)} near ${esc(b.destination.name)}</span><span>~${b.durationMin} min</span><span>~₹${b.fareHint}</span><span>${esc(b.type)} · ${esc(b.plate)}</span></div>
+          <div style="margin-top:10px"><button class="btn ghost">Track bus</button></div>
+        </div>`).join('') : `<div class="empty">No live buses on this trip right now.<br><small>SmartBus lists buses whose drivers are sharing GPS. Try again soon, or search another place.</small></div>`;
+      list.querySelectorAll('[data-b]').forEach(e => e.onclick = () => location.hash = `#/bus/${e.dataset.b}?board=${encodeURIComponent(e.dataset.s)}`);
+    } catch (e) { list.innerHTML = `<div class="empty">Couldn't load buses (${esc(e.message)}).</div>` }
+  };
+  await load();
+  const iv = setInterval(() => { if (!location.hash.startsWith('#/results')) return clearInterval(iv); load() }, 10000);
+}
+
+// ---------- LIVE TRACKING ----------
+async function track(busId, boardId) {
+  closeStream();
+  app.innerHTML = `<button class="back" onclick="history.back()">← Back</button><div id="alert"></div><div id="map"></div>
+    <div class="card" id="sum"></div>
+    <div class="card"><div class="row" style="align-items:flex-end"><div><label>Notify me when the bus is near</label><select id="notifyStop"></select></div>
+    <div class="sm"><select id="notifyKm" style="width:auto"><option value="2">2 km</option><option value="5" selected>5 km</option><option value="10">10 km</option></select></div></div>
+    <div class="row" style="margin-top:10px"><button class="btn ghost" id="notifyBtn">🔔 Notify me</button><button class="btn ghost" id="share">📤 Share live location</button></div>
+    <div class="meta" id="notifyMsg"></div></div>
+    <div class="card"><b>Route & stops</b><ul class="tl" id="tl"></ul></div>`;
+  const hasMap = typeof L !== 'undefined';
+  if (hasMap) { map = L.map('map', { zoomControl: true });
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }).addTo(map); }
+  else $('#map').outerHTML = '<div class="card empty">Map unavailable (offline?). Live ETA and stops below still update.</div>';
+  let busMarker = null, line = null, stopMarkers = [], fitted = false, first = true, notifyAt = null, notified = false;
+  const icon = hasMap && L.divIcon({ className: '', html: '<div class="bus-ico">🚌</div>', iconSize: [34, 34], iconAnchor: [17, 17] });
+
+  $('#share').onclick = async () => {
+    const link = `${location.origin}/#/bus/${busId}${boardId ? '?board=' + encodeURIComponent(boardId) : ''}`;
+    try { if (navigator.share) await navigator.share({ title: 'Track my bus', url: link }); else { await navigator.clipboard.writeText(link); $('#notifyMsg').textContent = 'Link copied.' } } catch {}
+  };
+  $('#notifyBtn').onclick = async () => {
+    if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
+    notifyAt = { stopId: $('#notifyStop').value, km: +$('#notifyKm').value }; notified = false;
+    $('#notifyMsg').textContent = `We'll alert you when the bus is within ${notifyAt.km} km of ${stopById(notifyAt.stopId).name}. Keep this page open.`;
+  };
+
+  function render(b) {
+    if (b.id !== busId) return;
+    trackStops = b.stops; const [cls, txt] = [pillCls(b), b.label];
+    $('#alert').innerHTML = b.alert ? `<div class="alert">⚠️ ${b.alert.kind === 'breakdown' ? 'Breakdown reported' : b.alert.kind === 'emergency' ? 'Emergency reported' : 'Route diversion'}${b.alert.note ? ': ' + esc(b.alert.note) : ''}</div>` : b.offRoute ? `<div class="alert">Bus is off its usual route.</div>` : '';
+    const boardIdx = b.stops.findIndex(s => s.id === boardId);
+    const watch = boardIdx >= 0 ? b.stops[boardIdx] : b.nextStop && b.stops.find(s => s.id === b.nextStop.id);
+    $('#sum').innerHTML = `
+      <div class="row" style="align-items:center"><div><span class="num">${esc(b.number)}</span><b>${esc(b.routeName)}</b><div class="meta"><span>${esc(b.plate)}</span><span>${esc(b.type)}</span></div></div><span class="pill ${cls}" style="flex:none">${esc(txt)}</span></div>
+      <div class="stats" style="margin-top:12px">
+        <div><b>${watch && !watch.passed ? etaIn(watch.eta) : '—'}</b><span>ETA ${watch ? esc(watch.name) : ''}</span></div>
+        <div><b>${b.remainingKm} km</b><span>to destination</span></div>
+        <div><b>${b.speedKmh} km/h</b><span>speed</span></div></div>
+      <div class="meta"><span>Next stop: <b>${b.nextStop ? esc(b.nextStop.name) : '—'}</b></span><span><span class="live"></span>Updated ${ago(b.lastUpdate)}${b.source === 'sim' ? ' · demo bus' : ''}</span></div>`;
+    $('#tl').innerHTML = b.stops.map((s, i) => {
+      const isNext = b.nextStop && b.nextStop.id === s.id;
+      const dl = s.delayMin;
+      return `<li class="${s.passed ? 'done' : isNext ? 'next' : ''}"><span class="dot"></span><div class="grow"><b>${esc(s.name)}</b>${s.id === boardId ? ' <small style="display:inline">· your stop</small>' : ''}<small>Scheduled ${fmtT(s.scheduled)}</small></div>
+        <div class="t">${s.passed ? 'Departed' : fmtT(s.eta)}<small style="color:${dl > 3 ? 'var(--warn)' : 'var(--ok)'}">${s.passed ? '' : dl > 3 ? dl + ' min late' : dl < -3 ? -dl + ' min early' : 'On time'}</small></div></li>`;
+    }).join('');
+    // map
+    const ll = [b.lat, b.lng];
+    if (first) {
+      first = false;
+      $('#notifyStop').innerHTML = b.stops.map(s => `<option value="${s.id}" ${s.id === boardId ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
+      if (hasMap) {
+      line = L.polyline(b.polyline, { color: '#0b6e4f', weight: 5, opacity: .8 }).addTo(map);
+      stopMarkers = b.stops.map(s => L.circleMarker([s.lat, s.lng], { radius: 6, color: '#0b6e4f', weight: 3, fillColor: '#fff', fillOpacity: 1 }).bindTooltip(s.name).addTo(map));
+      busMarker = L.marker(ll, { icon }).addTo(map);
+      map.fitBounds(line.getBounds(), { padding: [30, 30] });
+      }
+    }
+    if (hasMap) {
+      busMarker.setLatLng(ll);
+      b.stops.forEach((s, i) => stopMarkers[i].setStyle({ fillColor: s.passed ? '#0b6e4f' : '#fff' }));
+    }
+    // arrival notification
+    if (notifyAt && !notified) {
+      const st = b.stops.find(s => s.id === notifyAt.stopId);
+      if (st && !st.passed && st.km - b.progressKm <= notifyAt.km) {
+        notified = true;
+        const msg = `Bus ${b.number} is ${(st.km - b.progressKm).toFixed(1)} km from ${st.name} (ETA ${fmtT(st.eta)}).`;
+        $('#notifyMsg').textContent = '🔔 ' + msg;
+        if ('Notification' in window && Notification.permission === 'granted') new Notification('SmartBus', { body: msg });
+        navigator.vibrate && navigator.vibrate(200);
+      }
+    }
+  }
+  try { render(await api('/api/buses/' + busId)) } catch { $('#sum').innerHTML = '<div class="empty">Bus not found.</div>'; return }
+  es = new EventSource('/api/stream?bus=' + busId);
+  es.addEventListener('bus', e => render(JSON.parse(e.data)));
+  // keep "updated Xs ago" and ETAs fresh if stream pauses
+  const iv = setInterval(async () => { if (!location.hash.startsWith('#/bus')) return clearInterval(iv); try { render(await api('/api/buses/' + busId)) } catch {} }, 15000);
+}
+
+// ---------- router ----------
+async function route() {
+  const [pathPart, qs] = location.hash.slice(1).split('?'); const [, page, id] = pathPart.split('/'); const params = new URLSearchParams(qs || '');
+  if (page === 'results') return results(parsePt(params.get('f')), parsePt(params.get('t')));
+  if (page === 'bus') return track(id, params.get('board'));
+  return home();
+}
+addEventListener('hashchange', route); route();
+</script>
+</body>
+</html>
