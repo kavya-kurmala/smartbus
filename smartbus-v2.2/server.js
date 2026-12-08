@@ -5,10 +5,13 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { ROUTES_SEED, BUSES_SEED, DRIVERS: DRIVERS_SEED } = require('./data');
+const { ROUTES_SEED, BUSES_SEED, DRIVERS: DRIVERS_SEED, TIMETABLES_SEED } = require('./data');
 
-const VERSION = 'v2.2';
+const VERSION = 'v2.5';
+const TZ = process.env.TIMETABLE_TZ || 'Asia/Kolkata'; // timetable times are local time in this zone
 const PORT = process.env.PORT || 3000;
+const GTFS_FILE = process.env.GTFS_FILE || path.join(__dirname, 'gtfs.json'); // made by tools/import-gtfs.js
+const REPLAY = process.env.REPLAY !== '0';          // replay imported schedules as simulated live buses
 const SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
 const SIMULATE = process.env.SIMULATE !== '0';
@@ -205,6 +208,22 @@ async function createRoute(from, to, number) {
   return route;
 }
 
+// ---------- timetables (scheduled services, not live) ----------
+const timetables = [];          // {id, routeId, number, type, times:[minutes after midnight], custom?, from?, to?}
+const storedTimetables = [];    // custom ones read from store.json, rebuilt after startup
+function hhmm(s) { const m = /^(\d{1,2}):(\d{2})$/.exec(String(s).trim()); return m && +m[1] < 24 && +m[2] < 60 ? +m[1] * 60 + +m[2] : null; }
+const fmtHM = min => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+function localMinutes(ms) {
+  const parts = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).formatToParts(ms);
+  return (+parts.find(p => p.type === 'hour').value % 24) * 60 + +parts.find(p => p.type === 'minute').value;
+}
+function departures(tt) { // upcoming departure timestamps from the origin (today + tomorrow)
+  const now = Date.now(), nowMin = localMinutes(now), base = now - (now % 60000), out = []; // base = start of this minute, so a departure keeps the same timestamp all minute long
+  for (const m of tt.times) for (const day of [-1, 0, 1]) out.push(base + (m - nowMin) * 60000 + day * 86400000);
+  return out.sort((a, b) => a - b);
+}
+TIMETABLES_SEED.forEach(t => timetables.push({ ...t, times: t.times.map(hhmm) }));
+
 // ---------- drivers & buses ----------
 let drivers = [];   // {id,name,salt,hash,busId}
 const buses = new Map();
@@ -213,6 +232,54 @@ function addBusRecord(b) {
   const now = Date.now();
   buses.set(b.id, { type: 'Ordinary', routeId: null, number: null, ...b, status: 'not_started', source: 'driver', sim: false,
     lat: null, lng: null, progressKm: 0, speedKmh: 0, avgKmh: SCHEDULE_KMH, tripStart: now, lastUpdate: now, alert: null, offRoute: false, driverOnline: false });
+}
+
+// ---------- imported GTFS schedules (real routes/stops/times) ----------
+function routeFromStops(id, number, name, stopObjs) {
+  const points = withKm(stopObjs);
+  const stops = stopObjs.map((s, i) => ({ id: 's' + i, name: s.name, lat: s.lat, lng: s.lng, km: +points[i].km.toFixed(3) }));
+  return { id, number, name, points, stops, totalKm: points[points.length - 1].km, poly: points.map(p => [p.lat, p.lng]), snapped: false };
+}
+let gtfsCount = 0;
+try {
+  const g = JSON.parse(fs.readFileSync(GTFS_FILE, 'utf8'));
+  for (const p of g.patterns || []) {
+    const rid = 'G' + p.id;
+    if (!Array.isArray(p.stops) || p.stops.length < 2) continue;
+    const route = routeFromStops(rid, String(p.number), p.name, p.stops.map(s => ({ name: s.name, lat: +s.lat, lng: +s.lng })));
+    if (!(route.totalKm > 0.3)) continue;
+    routes.set(rid, route);
+    timetables.push({ id: 'g' + p.id, routeId: rid, number: String(p.number), type: p.type || 'City bus', times: p.times, gtfs: true });
+    gtfsCount++;
+  }
+  if (gtfsCount) console.log(`Loaded ${gtfsCount} imported services from ${path.basename(GTFS_FILE)} (${g.source || 'GTFS'})`);
+} catch (e) { if (e.code !== 'ENOENT') console.warn('Could not read GTFS file:', e.message); }
+
+// Schedule replay: every trip that should be on the road right now becomes a simulated live bus.
+const replayBuses = new Map(); // key -> bus
+const hashStr = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; };
+function replayTick() {
+  const now = Date.now(), seen = new Set();
+  for (const tt of timetables) {
+    if (!tt.gtfs) continue;
+    const route = routes.get(tt.routeId); if (!route) continue;
+    for (const dep of departures(tt)) {
+      const hh = hashStr(tt.id + ':' + dep), delayMin = (hh % 11) - 2;               // each trip runs between 2 min early and 8 min late
+      if (dep > now + 3600000) continue;
+      const progress = ((now - dep) / 3600000) * SCHEDULE_KMH - (delayMin / 60) * SCHEDULE_KMH;
+      if (progress < 0 || progress > route.totalKm) continue;
+      const key = tt.id + ':' + dep; seen.add(key);
+      let bus = replayBuses.get(key);
+      if (!bus) {
+        const id = 'g' + hh.toString(16);
+        addBusRecord({ id, plate: 'Replay ' + tt.number, type: tt.type, number: tt.number, routeId: route.id });
+        bus = buses.get(id); Object.assign(bus, { replay: true, sim: false, source: 'sim', tripStart: dep, avgKmh: SCHEDULE_KMH });
+        replayBuses.set(key, bus);
+      }
+      Object.assign(bus, { ...pointAt(route, progress), status: 'running', progressKm: progress, speedKmh: 26 + (hh % 17), lastUpdate: now });
+    }
+  }
+  for (const [key, bus] of replayBuses) if (!seen.has(key)) { replayBuses.delete(key); buses.delete(bus.id); }
 }
 function loadStore() {
   for (const d of DRIVERS_SEED) { const salt = crypto.randomBytes(8).toString('hex'); drivers.push({ id: d.id, name: d.name, salt, hash: hashPin(d.pin, salt), busId: d.busId }); }
@@ -228,6 +295,7 @@ function loadStore() {
     const s = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'store.json'), 'utf8'));
     (s.buses || []).forEach(addBusRecord);
     drivers.push(...(s.drivers || []));
+    storedTimetables.push(...(s.timetables || []));
   } catch {}
 }
 function saveStore() {
@@ -236,7 +304,8 @@ function saveStore() {
     const seedBus = new Set(BUSES_SEED.map(b => b.id)), seedDrv = new Set(DRIVERS_SEED.map(d => d.id));
     fs.writeFileSync(path.join(DATA_DIR, 'store.json'), JSON.stringify({
       drivers: drivers.filter(d => !seedDrv.has(d.id)),
-      buses: [...buses.values()].filter(b => !seedBus.has(b.id)).map(b => ({ id: b.id, plate: b.plate, type: b.type, number: b.number })),
+      buses: [...buses.values()].filter(b => !seedBus.has(b.id) && !b.rider && !b.replay).map(b => ({ id: b.id, plate: b.plate, type: b.type, number: b.number })),
+      timetables: timetables.filter(t => t.custom).map(t => ({ id: t.id, number: t.number, type: t.type, times: t.times, from: t.from, to: t.to })),
     }, null, 1));
   } catch (e) { console.warn('Could not save store:', e.message); }
 }
@@ -272,7 +341,7 @@ function publicBus(bus) {
     id: bus.id, plate: bus.plate, number: bus.number || route.number, type: bus.type, routeId: bus.routeId, routeName: route.name,
     status: bus.status, label, delayMin, lat: bus.lat, lng: bus.lng, speedKmh: Math.round(bus.speedKmh),
     progressKm: +Math.max(0, bus.progressKm).toFixed(2), totalKm: +route.totalKm.toFixed(2), remainingKm: +(route.totalKm - Math.max(0, bus.progressKm)).toFixed(2),
-    lastUpdate: bus.lastUpdate, stale, alert: bus.alert, offRoute: bus.offRoute, source: bus.source, roadSnapped: route.snapped,
+    lastUpdate: bus.lastUpdate, stale, alert: bus.alert, offRoute: bus.offRoute, source: bus.source, crowd: !!bus.rider, roadSnapped: route.snapped,
     nextStop: next && { id: next.id, name: next.name, eta: next.eta, distanceKm: +(next.km - bus.progressKm).toFixed(2) },
     stops: st, polyline: route.poly,
   };
@@ -308,7 +377,12 @@ function applyLocation(bus, { lat, lng, speedKmh }, source) {
 const simPause = new Map();
 setInterval(() => {
   const now = Date.now();
+  if (REPLAY && gtfsCount) replayTick();
   for (const bus of buses.values()) {
+    if (bus.rider) { // rider-shared trips end themselves when the phone goes quiet, then disappear
+      if (bus.status === 'running' && now - bus.lastUpdate > 5 * 60000) { bus.status = 'completed'; bus.endedAt = now; }
+      if (bus.status === 'completed') { bus.endedAt = bus.endedAt || now; if (now - bus.endedAt > 10 * 60000) { buses.delete(bus.id); continue; } }
+    }
     if (!bus.routeId) continue;
     if (bus.sim) {
       const route = routes.get(bus.routeId);
@@ -328,7 +402,7 @@ setInterval(() => {
     if (bus.status !== 'not_started') broadcast(bus);
   }
   // drop finished, driver-created routes after a while
-  for (const [id, r] of routes) if (r.dynamic && ![...buses.values()].some(b => b.routeId === id)) routes.delete(id);
+  for (const [id, r] of routes) if (r.dynamic && !timetables.some(t => t.routeId === id) && ![...buses.values()].some(b => b.routeId === id)) routes.delete(id);
 }, TICK_MS);
 setInterval(() => { for (const c of sseClients) c.res.write(': ping\n\n'); }, 25000);
 
@@ -347,7 +421,7 @@ function searchBuses(from, to) {
     const boardStop = nearestStop(route, from), destStop = nearestStop(route, to);
     const sched = km => bus.tripStart + (km / SCHEDULE_KMH) * 3600000, eta = km => Date.now() + ((km - bus.progressKm) / speed) * 3600000;
     out.push({
-      id: bus.id, plate: bus.plate, number: pb.number, type: bus.type, routeName: route.name, status: bus.status, label: pb.label,
+      id: bus.id, plate: bus.plate, number: pb.number, type: bus.type, routeName: route.name, status: bus.status, label: pb.label, crowd: !!bus.rider,
       boarding: { id: boardStop.id, name: boardStop.name, scheduled: sched(pf.km), eta: eta(pf.km), distanceKm: +(pf.km - Math.max(0, bus.progressKm)).toFixed(1), walkM: Math.round(pf.offKm * 1000) },
       destination: { name: destStop.name, scheduled: sched(pt.km), eta: eta(pt.km), walkM: Math.round(pt.offKm * 1000) },
       durationMin: Math.round(((pt.km - pf.km) / speed) * 60), fareHint: Math.round((pt.km - pf.km) * 1.4),
@@ -361,14 +435,46 @@ function busesNear(p, maxKm = 30) {
     const route = routes.get(bus.routeId), pu = project(route, p);
     if (pu.offKm > 1.5 || bus.progressKm > pu.km + 0.05 || pu.km - Math.max(0, bus.progressKm) > maxKm) continue;
     const pb = publicBus(bus), stop = nearestStop(route, p), speed = Math.max(15, bus.avgKmh);
-    out.push({ id: bus.id, number: pb.number, plate: bus.plate, routeName: route.name, label: pb.label, status: bus.status, boardStopId: stop.id, boardStopName: stop.name,
+    out.push({ id: bus.id, number: pb.number, plate: bus.plate, routeName: route.name, label: pb.label, crowd: !!bus.rider, status: bus.status, boardStopId: stop.id, boardStopName: stop.name,
       distanceKm: +(pu.km - Math.max(0, bus.progressKm)).toFixed(1), eta: Date.now() + ((pu.km - bus.progressKm) / speed) * 3600000, walkM: Math.round(pu.offKm * 1000) });
   }
   return out.sort((a, b) => a.eta - b.eta);
 }
 
+function scheduledResults(from, to) {
+  const out = [], now = Date.now();
+  for (const tt of timetables) {
+    const route = routes.get(tt.routeId); if (!route) continue;
+    const pf = project(route, from), pt = project(route, to);
+    if (pf.offKm > WALK_KM || pt.offKm > WALK_KM || pt.km <= pf.km + 0.1) continue;
+    const boardStop = nearestStop(route, from), destStop = nearestStop(route, to);
+    let n = 0;
+    for (const dep of departures(tt)) {
+      const board = dep + (pf.km / SCHEDULE_KMH) * 3600000; if (board < now - 2 * 60000) continue;
+      out.push({ id: tt.id, dep, number: tt.number, type: tt.type, routeName: route.name,
+        boarding: { id: boardStop.id, name: boardStop.name, time: board, walkM: Math.round(pf.offKm * 1000) },
+        destination: { name: destStop.name, time: dep + (pt.km / SCHEDULE_KMH) * 3600000, walkM: Math.round(pt.offKm * 1000) },
+        durationMin: Math.round(((pt.km - pf.km) / SCHEDULE_KMH) * 60), fareHint: Math.round((pt.km - pf.km) * 1.4) });
+      if (++n >= 3) break;
+    }
+  }
+  return out.sort((a, b) => a.boarding.time - b.boarding.time).slice(0, 12);
+}
+function lookup(text) {
+  const t = text.toLowerCase();
+  const live = [...buses.values()].map(publicBus).filter(Boolean).filter(b => b.status !== 'not_started' && (String(b.number).toLowerCase().includes(t) || b.routeName.toLowerCase().includes(t) || String(b.plate).toLowerCase().includes(t))).map(slim)
+    .sort((a, b) => (a.status === 'running' ? 0 : 1) - (b.status === 'running' ? 0 : 1));
+  const scheduled = timetables.map(tt => { const r = routes.get(tt.routeId); return r && (String(tt.number).toLowerCase().includes(t) || r.name.toLowerCase().includes(t)) ? { id: tt.id, number: tt.number, type: tt.type, routeName: r.name, next: departures(tt).find(d => d > Date.now() - 2 * 60000), times: tt.times.map(fmtHM) } : null; }).filter(Boolean);
+  return { live: live.slice(0, 20), scheduled: scheduled.slice(0, 20) };
+}
+async function restoreTimetables() {
+  for (const t of storedTimetables) {
+    try { const r = await createRoute(t.from, t.to, t.number); timetables.push({ ...t, routeId: r.id, custom: true }); } catch (e) { console.warn('Could not restore timetable', t.id, e.message); }
+  }
+}
+
 // ---------- HTTP ----------
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
+const MIME = { '.webmanifest': 'application/manifest+json', '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 function json(res, code, obj) { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); }
 function readBody(req) {
   return new Promise(resolve => {
@@ -418,12 +524,53 @@ const handler = async (req, res) => {
     if (p === '/api/search') {
       const from = { lat: +q.get('fromLat'), lng: +q.get('fromLng') }, to = { lat: +q.get('toLat'), lng: +q.get('toLng') };
       if (!validPt(from) || !validPt(to)) return json(res, 400, { error: 'Bad coordinates' });
-      return json(res, 200, searchBuses(from, to));
+      return json(res, 200, { live: searchBuses(from, to), scheduled: scheduledResults(from, to) });
     }
-    if (p === '/api/buses') return json(res, 200, [...buses.values()].map(publicBus).filter(Boolean).map(slim));
     let m;
+    if (p === '/api/buses') return json(res, 200, [...buses.values()].map(publicBus).filter(Boolean).map(slim));
+    if (p === '/api/lookup') return json(res, 200, lookup(clean(q.get('q'), 40)));
+    if ((m = p.match(/^\/api\/timetable\/([\w-]+)$/))) {
+      const tt = timetables.find(x => x.id === m[1]), route = tt && routes.get(tt.routeId);
+      if (!route) return json(res, 404, { error: 'Service not found' });
+      const dep = num(q.get('dep')) || departures(tt)[0];
+      return json(res, 200, { id: tt.id, number: tt.number, type: tt.type, routeName: route.name, routeId: route.id, dep, times: tt.times.map(fmtHM),
+        stops: route.stops.map(s => ({ id: s.id, name: s.name, lat: s.lat, lng: s.lng, km: s.km, scheduled: dep + (s.km / SCHEDULE_KMH) * 3600000 })), polyline: route.poly });
+    }
     if ((m = p.match(/^\/api\/buses\/([\w-]+)$/))) {
       const b = buses.get(m[1]), pb = b && publicBus(b); return pb ? json(res, 200, pb) : json(res, 404, { error: 'Bus not found' });
+    }
+    // --- rider-shared buses (no account; anyone on a bus can share it) ---
+    if (p === '/api/rider/start' && req.method === 'POST') {
+      if (rateLimited('rider' + ip, 6, 3600000)) return json(res, 429, { error: 'Too many shared trips from this connection. Try again later.' });
+      const b = await readBody(req);
+      if (!validPt(b.from) || !validPt(b.to)) return json(res, 400, { error: 'Pick a destination first.' });
+      const from = { lat: +b.from.lat, lng: +b.from.lng, name: clean(b.from.name, 60) || 'Start' }, to = { lat: +b.to.lat, lng: +b.to.lng, name: clean(b.to.name, 60) || 'Destination' };
+      if (haversineKm(from, to) < 0.5) return json(res, 400, { error: 'Destination is too close to where you are.' });
+      const number = clean(b.number, 8) || 'Bus';
+      let route; try { route = await createRoute(from, to, number); } catch (e) { return json(res, e.status || 502, { error: e.message }); }
+      const id = 'r' + crypto.randomBytes(4).toString('hex');
+      addBusRecord({ id, plate: 'Shared ' + id.slice(1, 5).toUpperCase(), number, type: clean(b.type, 20) || 'Ordinary' });
+      const bus = buses.get(id);
+      Object.assign(bus, { rider: true, routeId: route.id, status: 'running', source: 'rider', tripStart: Date.now(), lastUpdate: Date.now(), ...pointAt(route, 0) });
+      broadcast(bus);
+      return json(res, 200, { token: sign({ role: 'rider', busId: id }, 8 * 3600), bus: slim(publicBus(bus)) });
+    }
+    if (p.startsWith('/api/rider/')) {
+      const auth = authOf(req);
+      const bus = auth && auth.role === 'rider' && buses.get(auth.busId);
+      if (!bus) return json(res, 401, { error: 'Sharing session expired. Start again.' });
+      const body = req.method === 'POST' ? await readBody(req) : {};
+      if (p === '/api/rider/end') { bus.status = 'completed'; bus.endedAt = Date.now(); broadcast(bus); return json(res, 200, { ok: true }); }
+      if (p === '/api/rider/location') {
+        const { lat, lng, speedKmh } = body;
+        if (typeof lat !== 'number' || typeof lng !== 'number' || Math.abs(lat) > 90 || Math.abs(lng) > 180) return json(res, 400, { error: 'Bad coordinates' });
+        if (bus.status !== 'running') return json(res, 409, { error: 'Trip ended' });
+        const route = routes.get(bus.routeId), pr = project(route, { lat, lng });
+        const dtH = (Date.now() - bus.lastUpdate) / 3600000, jumpKmh = bus.lat == null ? 0 : haversineKm(bus, { lat, lng }) / Math.max(dtH, 1 / 3600);
+        if (pr.offKm > 3 || jumpKmh > 150) return json(res, 200, { ok: true, ignored: true, offRoute: pr.offKm > 3 }); // not plausible for this bus: ignore the reading
+        applyLocation(bus, { lat, lng, speedKmh: typeof speedKmh === 'number' ? speedKmh * 3.6 : undefined }, 'rider');
+        broadcast(bus); return json(res, 200, { ok: true, progressKm: bus.progressKm, completed: bus.status === 'completed' });
+      }
     }
     // --- driver API ---
     if (p === '/api/driver/register' && req.method === 'POST') {
@@ -493,6 +640,21 @@ const handler = async (req, res) => {
       const { password } = await readBody(req);
       return password === ADMIN_PASSWORD ? json(res, 200, { token: sign({ role: 'admin' }) }) : json(res, 401, { error: 'Wrong password' });
     }
+    if (p === '/api/admin/timetables' || p === '/api/admin/timetable' || p === '/api/admin/timetable/delete') {
+      const a = authOf(req); if (!a || a.role !== 'admin') return json(res, 401, { error: 'Unauthorized' });
+      if (p === '/api/admin/timetables') return json(res, 200, timetables.map(t => ({ id: t.id, number: t.number, type: t.type, routeName: (routes.get(t.routeId) || {}).name || '?', times: t.times.map(fmtHM), custom: !!t.custom })));
+      const b = await readBody(req);
+      if (p === '/api/admin/timetable/delete') { const i = timetables.findIndex(t => t.id === b.id); if (i >= 0) { timetables.splice(i, 1); saveStore(); } return json(res, 200, { ok: true }); }
+      if (!validPt(b.from) || !validPt(b.to)) return json(res, 400, { error: 'Pick start and end places from the suggestions.' });
+      const times = (Array.isArray(b.times) ? b.times : String(b.times || '').split(/[,\s]+/)).filter(Boolean).map(hhmm);
+      if (!times.length || times.includes(null)) return json(res, 400, { error: 'Enter times like 06:00, 07:30, 09:15 (24-hour).' });
+      const from = { lat: +b.from.lat, lng: +b.from.lng, name: clean(b.from.name, 60) || 'Start' }, to = { lat: +b.to.lat, lng: +b.to.lng, name: clean(b.to.name, 60) || 'Destination' };
+      const number = clean(b.number, 8) || 'Bus';
+      let route; try { route = await createRoute(from, to, number); } catch (e) { return json(res, e.status || 502, { error: e.message }); }
+      const tt = { id: 'c' + crypto.randomBytes(3).toString('hex'), routeId: route.id, number, type: clean(b.type, 20) || 'Ordinary', times: [...new Set(times)].sort((x, y) => x - y), custom: true, from, to };
+      timetables.push(tt); saveStore();
+      return json(res, 200, { id: tt.id, routeName: route.name, stops: route.stops.length });
+    }
     if (p === '/api/admin/fleet') {
       const a = authOf(req); if (!a || a.role !== 'admin') return json(res, 401, { error: 'Unauthorized' });
       const fleet = [...buses.values()].filter(b => b.routeId).map(b => { const x = slim(publicBus(b)); x.driverOnline = b.driverOnline; return x; });
@@ -513,6 +675,8 @@ const handler = async (req, res) => {
 // Optional built-in HTTPS (set HTTPS_KEY and HTTPS_CERT to file paths). Phones only allow GPS on https pages.
 const useTls = process.env.HTTPS_KEY && process.env.HTTPS_CERT;
 const server = useTls ? require('https').createServer({ key: fs.readFileSync(process.env.HTTPS_KEY), cert: fs.readFileSync(process.env.HTTPS_CERT) }, handler) : http.createServer(handler);
+restoreTimetables();
+if (REPLAY && gtfsCount) replayTick(); // data is there from the first request
 server.listen(PORT, '0.0.0.0', () => {
   const scheme = useTls ? 'https' : 'http';
   console.log(`SmartBus ${VERSION} running  (demo simulator ${SIMULATE ? 'ON' : 'off'})`);
