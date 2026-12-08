@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b6e4f">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <title>SmartBus – Live Bus Tracking</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
@@ -42,11 +45,16 @@ h2{font-size:14px;color:var(--mut);margin:20px 0 8px;text-transform:uppercase;le
 .back{background:none;border:0;color:var(--g);font:inherit;font-weight:600;cursor:pointer;padding:0 0 12px}
 .ta{position:relative}.sug{list-style:none;margin:4px 0 0;padding:0;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}.sug:empty{display:none}
 .sug li{padding:10px 12px;cursor:pointer;border-bottom:1px solid var(--line)}.sug li:last-child{border:0}.sug li small{display:block;color:var(--mut);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sched{border-left:4px solid var(--g)}.tag{font-size:11px;font-weight:700;color:var(--g);background:var(--g2);padding:2px 8px;border-radius:99px;margin-left:6px}
+#ring{position:fixed;inset:0;background:#b91c1c;color:#fff;z-index:5000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;text-align:center;padding:24px;animation:flash 1s infinite}
+@keyframes flash{50%{background:#7f1d1d}}#ring button{background:#fff;color:#b91c1c;border:0;border-radius:14px;padding:16px 28px;font:inherit;font-size:18px;font-weight:800}
+.bar{height:8px;background:var(--line);border-radius:99px;overflow:hidden;margin:10px 0}.bar i{display:block;height:100%;background:var(--g)}
+.offline{background:#fef3c7;color:#78350f;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-weight:600}
 .live{display:inline-block;width:8px;height:8px;border-radius:50%;background:#ef4444;margin-right:6px;animation:p 1.2s infinite}@keyframes p{50%{opacity:.2}}
 </style>
 </head>
 <body>
-<header><h1>🚌 SmartBus <small style="font-weight:400;font-size:11px;opacity:.7">v2.1</small></h1><a href="/driver">Driver</a><a href="/admin">Admin</a></header>
+<header><h1>🚌 SmartBus <small style="font-weight:400;font-size:11px;opacity:.7">v2.5</small></h1><a href="/driver">Driver</a><a href="/admin">Admin</a></header>
 <main id="app"></main>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -62,7 +70,7 @@ const pillCls = b => b.alert || b.stale ? 'bad' : b.status !== 'running' ? 'idle
 const ago = ms => { const s = Math.max(0, Math.round((Date.now() - ms) / 1000)); return s < 60 ? s + 's ago' : Math.round(s / 60) + ' min ago' };
 const etaIn = ms => { if (!ms) return '—'; const m = Math.round((ms - Date.now()) / 60000); return m <= 0 ? 'Arriving' : m < 60 ? m + ' min' : Math.floor(m / 60) + 'h ' + (m % 60) + 'm' };
 
-let es = null, map = null, trackStops = [];
+let es = null, map = null, trackStops = [], lastRouteId = null;
 const stopById = id => trackStops.find(s => s.id === id);
 
 async function api(p) { const r = await fetch(p); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.status); return r.json(); }
@@ -120,6 +128,10 @@ async function home() {
     <button class="btn" id="go" style="margin-top:12px">Search buses</button>
     <div id="err" class="meta" style="color:var(--bad)"></div>
   </div>
+  ${(() => { try { return sessionStorage.getItem('share') } catch { return null } })() ? `<div class="card" style="background:var(--g2)"><b>📡 You are sharing a bus</b> <a href="#/share" style="color:var(--g);font-weight:600">Manage</a></div>` : `<div class="card res" onclick="location.hash='#/share'"><b>🚌 On a bus right now?</b><div class="meta">Share it so others can see where it is. No account needed.</div></div>`}
+  <div class="card"><label>Find a bus by number or route</label><div class="row"><input id="lk" placeholder="e.g. 27 or Chirala" autocomplete="off"><button class="btn ghost sm" id="lkGo">Find</button></div><div id="lkRes"></div></div>
+  <div class="row" style="margin-bottom:12px"><div class="card res" style="margin:0" onclick="location.hash='#/alarm'"><b>⏰ Destination alarm</b><div class="meta">Wake me before my stop</div></div><div class="card res" style="margin:0" onclick="location.hash='#/offline'"><b>📴 Saved routes</b><div class="meta">Works with no internet</div></div></div>
+  <h2>All live buses</h2><div id="allBuses"><div class="meta">Loading…</div></div>
   <h2>Buses coming to you</h2><div id="nearBuses"><div class="meta">Finding your location…</div></div>
   <h2>Nearby bus stops</h2><div class="chips" id="near"><span class="meta">Locating…</span></div>
   ${favs.length ? `<h2>Favourite routes</h2><div class="chips">${favs.map((f, i) => `<span class="chip" data-f="${i}">⭐ ${esc(f.from)} → ${esc(f.to)}</span>`).join('')}</div>` : ''}
@@ -142,6 +154,30 @@ async function home() {
   app.querySelectorAll('[data-f]').forEach(e => e.onclick = () => { const f = favs[e.dataset.f]; goResults(f.f, f.t) });
   app.querySelectorAll('[data-r]').forEach(e => e.onclick = () => { const f = recent[e.dataset.r]; goResults(f.f, f.t) });
 
+  if (!navigator.onLine) app.insertAdjacentHTML('afterbegin', '<div class="offline">📴 You are offline. <a href="#/offline">Open saved routes</a> to keep tracking with your GPS.</div>');
+  const doLookup = async () => {
+    const q = $('#lk').value.trim(), box = $('#lkRes'); if (!q) return box.innerHTML = '';
+    box.innerHTML = '<div class="meta" style="margin-top:8px">Searching…</div>';
+    try {
+      const r = await api('/api/lookup?q=' + encodeURIComponent(q));
+      box.innerHTML = (r.live.map(b => `<div class="card res" style="margin:8px 0 0" data-b="${b.id}"><div class="top"><div><span class="num">${esc(b.number)}</span><b>${esc(b.routeName)}</b>${b.status === 'running' ? '<span class="tag">LIVE</span>' : ''}</div><span class="pill ${b.status !== 'running' ? 'idle' : /Delayed/.test(b.label) ? 'late' : 'ok'}">${esc(b.label)}</span></div><div class="meta"><span>${b.status === 'running' ? b.remainingKm + ' km to go' : 'Not running'}</span><span>${b.nextStop ? 'Next: ' + esc(b.nextStop.name) : ''}</span></div></div>`).join('')
+        + r.scheduled.map(t => `<div class="card res sched" style="margin:8px 0 0" data-t="${esc(t.id)}" data-d="${t.next || ''}"><div class="top"><div><span class="num">${esc(t.number)}</span><b>${esc(t.routeName)}</b></div><span class="pill idle">Scheduled</span></div><div class="meta"><span>Next ${t.next ? fmtT(t.next) : '—'}</span><span>${t.times.join(' · ')}</span></div></div>`).join('')) || '<div class="meta" style="margin-top:8px">Nothing found for that number or route.</div>';
+      box.querySelectorAll('[data-b]').forEach(e => e.onclick = () => location.hash = `#/bus/${e.dataset.b}`);
+      box.querySelectorAll('[data-t]').forEach(e => e.onclick = () => location.hash = `#/sched/${encodeURIComponent(e.dataset.t)}?dep=${e.dataset.d}`);
+    } catch (e) { box.innerHTML = `<div class="meta" style="margin-top:8px">${esc(e.message)}</div>` }
+  };
+  $('#lkGo').onclick = doLookup; $('#lk').addEventListener('keydown', e => { if (e.key === 'Enter') doLookup() });
+  const loadAll = async () => {
+    const box = $('#allBuses'); if (!box) return;
+    try {
+      const r = (await api('/api/buses')).filter(b => b.status === 'running');
+      box.innerHTML = r.length ? r.map(b => `<div class="card res" data-b="${b.id}"><div class="top"><div><span class="num">${esc(b.number)}</span><b>${esc(b.routeName)}</b></div><span class="pill ${/Delayed/.test(b.label) ? 'late' : /lost|reported/.test(b.label) ? 'bad' : 'ok'}">${esc(b.label)}</span></div>
+        <div class="meta"><span>${b.remainingKm} km to go</span><span>${b.speedKmh} km/h</span><span>${b.crowd ? '📱 shared by a rider' : b.source === 'sim' ? 'demo bus' : 'driver GPS'}</span></div></div>`).join('') : '<div class="meta">No buses are live right now. Be the first: tap "On a bus right now?" above.</div>';
+      box.querySelectorAll('[data-b]').forEach(e => e.onclick = () => location.hash = `#/bus/${e.dataset.b}`);
+    } catch { box.innerHTML = '<div class="meta">Could not load live buses.</div>' }
+  };
+  loadAll(); const ivA = setInterval(() => { if ($('#allBuses')) loadAll(); else clearInterval(ivA) }, 10000);
+
   const h = await getHere();
   if (!h) { $('#nearBuses').innerHTML = `<div class="alert" style="font-weight:500">${esc(hereMsg())}</div>`; $('#near').innerHTML = ''; return }
   if (!$('#from').value) useHere();
@@ -163,6 +199,180 @@ async function home() {
   } catch { $('#near').innerHTML = '<span class="meta">Could not load nearby stops.</span>' }
 }
 
+
+
+// ---------- shared geo helpers (also used offline) ----------
+const hav = (a, b) => { const r = x => x * Math.PI / 180, R = 6371, dl = r(b.lat - a.lat), dg = r(b.lng - a.lng); const x = Math.sin(dl / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dg / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)) };
+const cumPoly = poly => { let km = 0; return poly.map((p, i) => { if (i) km += hav({ lat: poly[i - 1][0], lng: poly[i - 1][1] }, { lat: p[0], lng: p[1] }); return { lat: p[0], lng: p[1], km } }) };
+const projectOn = (P, pt) => { let best = { km: 0, off: Infinity };
+  for (let i = 0; i < P.length - 1; i++) { const a = P[i], b = P[i + 1], kx = Math.cos((a.lat + b.lat) / 2 * Math.PI / 180);
+    const dx = (b.lng - a.lng) * kx, dy = b.lat - a.lat, len2 = dx * dx + dy * dy || 1e-12;
+    const t = Math.max(0, Math.min(1, (((pt.lng - a.lng) * kx) * dx + (pt.lat - a.lat) * dy) / len2));
+    const q = { lat: a.lat + (b.lat - a.lat) * t, lng: a.lng + (b.lng - a.lng) * t }, off = hav(pt, q);
+    if (off < best.off) best = { km: a.km + (b.km - a.km) * t, off } }
+  return best };
+const wait = async () => { try { return navigator.wakeLock ? await navigator.wakeLock.request('screen') : null } catch { return null } };
+
+// ---------- saved routes (for offline use) ----------
+function saveRoute(r) { // r: {routeId, routeName, number, stops, polyline}
+  if (!r || !r.polyline || !r.stops) return;
+  const all = store.get('routes3', {}); all[r.routeId] = { id: r.routeId, name: r.routeName, number: r.number, stops: r.stops.map(s => ({ id: s.id, name: s.name, lat: s.lat, lng: s.lng })), polyline: r.polyline, savedAt: Date.now() };
+  const keep = Object.values(all).sort((a, b) => b.savedAt - a.savedAt).slice(0, 8); store.set('routes3', Object.fromEntries(keep.map(x => [x.id, x])));
+}
+
+// ---------- ALARM (rings when your phone gets near a place; works with GPS only) ----------
+let audioCtx = null, ringTimer = null;
+function unlockAudio() { try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume() } catch { } }
+function beep() { if (!audioCtx) return; const o = audioCtx.createOscillator(), g = audioCtx.createGain(); o.type = 'square'; o.frequency.value = 880; g.gain.value = 0.35; o.connect(g); g.connect(audioCtx.destination); o.start(); o.stop(audioCtx.currentTime + 0.3) }
+function ringAlarm(msg) {
+  if (document.getElementById('ring')) return;
+  const d = document.createElement('div'); d.id = 'ring'; d.innerHTML = `<div style="font-size:64px">⏰</div><div style="font-size:26px;font-weight:800">${esc(msg)}</div><button id="ringStop">I'm awake</button>`; document.body.appendChild(d);
+  const go = () => { beep(); navigator.vibrate && navigator.vibrate([400, 200, 400, 200, 400]) }; go(); ringTimer = setInterval(go, 1200);
+  try { if ('Notification' in window && Notification.permission === 'granted') new Notification('SmartBus alarm', { body: msg, requireInteraction: true }) } catch { }
+  document.getElementById('ringStop').onclick = () => { clearInterval(ringTimer); d.remove() };
+}
+let alarmWatch = null, alarmLock = null;
+function stopAlarm() { if (alarmWatch != null) navigator.geolocation.clearWatch(alarmWatch); alarmWatch = null; if (alarmLock) { try { alarmLock.release() } catch { } alarmLock = null } }
+function alarmPage(params) {
+  closeStream(); stopAlarm();
+  let dest = params.get('lat') ? { lat: +params.get('lat'), lng: +params.get('lng'), name: params.get('name') || 'your stop' } : null;
+  app.innerHTML = `<button class="back" onclick="history.back()">← Back</button>
+  <div class="card"><b>⏰ Destination alarm</b><div class="meta" style="margin:6px 0 12px">Sleep or relax. Your phone rings when you get close to your stop. It uses your phone's GPS only, so it works without internet. Keep this page open and the screen on.</div>
+    <div class="ta"><label>Your destination</label><input id="to" placeholder="Search your stop or town" autocomplete="off" value="${dest ? esc(dest.name) : ''}"><ul class="sug" id="sugT"></ul></div>
+    <div style="margin-top:8px"><label>Ring when I am within</label><select id="rad"><option value="1">1 km</option><option value="2" selected>2 km</option><option value="3">3 km</option><option value="5">5 km</option><option value="10">10 km</option></select></div>
+    <div class="row" style="margin-top:12px"><button class="btn ghost" id="test">🔊 Test sound</button><button class="btn" id="go">Start alarm</button></div><div id="err" class="meta" style="color:var(--bad)"></div></div><div id="run"></div>`;
+  typeahead($('#to'), $('#sugT'), p => dest = p);
+  $('#test').onclick = () => { unlockAudio(); ringAlarm('Test: this is how your alarm sounds') };
+  $('#go').onclick = async () => {
+    const err = $('#err'); err.textContent = ''; if (!dest) return err.textContent = 'Pick your destination from the suggestions.';
+    if (!window.isSecureContext || !navigator.geolocation) return err.textContent = 'Location is not available here. Open the https link of the app.';
+    unlockAudio(); try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission() } catch { }
+    alarmLock = await wait(); const rad = +$('#rad').value; let fired = false;
+    $('.card').style.display = 'none';
+    $('#run').innerHTML = `<div class="card"><div class="big"><span class="live"></span>Alarm is on</div><div class="meta" style="margin:6px 0">Ringing within ${rad} km of <b>${esc(dest.name)}</b></div><div class="big" id="dist">—</div><div class="meta" id="gst">Waiting for GPS…</div><button class="btn" id="off" style="margin-top:12px;background:var(--bad);color:#fff">Cancel alarm</button></div>`;
+    $('#off').onclick = () => { stopAlarm(); alarmPage(new URLSearchParams()) };
+    alarmWatch = navigator.geolocation.watchPosition(p => {
+      const d = hav({ lat: p.coords.latitude, lng: p.coords.longitude }, dest);
+      const el = $('#dist'); if (el) { el.textContent = d < 1 ? Math.round(d * 1000) + ' m away' : d.toFixed(1) + ' km away'; $('#gst').textContent = 'Updated ' + new Date().toLocaleTimeString() }
+      if (!fired && d <= rad) { fired = true; ringAlarm(`Get ready! ${dest.name} is ${d < 1 ? Math.round(d * 1000) + ' m' : d.toFixed(1) + ' km'} away`) }
+    }, e => { const g = $('#gst'); if (g) g.textContent = 'GPS error: ' + e.message }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+  };
+}
+
+// ---------- OFFLINE JOURNEY (saved route + phone GPS, no internet needed) ----------
+let offWatch = null, offLock = null;
+function stopOff() { if (offWatch != null) navigator.geolocation.clearWatch(offWatch); offWatch = null; if (offLock) { try { offLock.release() } catch { } offLock = null } }
+function offlinePage(routeId) {
+  closeStream(); stopOff();
+  const all = store.get('routes3', {}), ids = Object.keys(all);
+  if (!routeId || !all[routeId]) {
+    app.innerHTML = `<button class="back" onclick="location.hash='#/'">← Home</button>
+    ${navigator.onLine ? '' : '<div class="offline">📴 You are offline. Saved routes still work with your phone GPS.</div>'}
+    <div class="card"><b>📴 Saved routes (work offline)</b><div class="meta" style="margin:6px 0">Routes are saved automatically when you open a bus or a timetable. Pick one and start your journey: SmartBus uses your phone's GPS to show progress, next stop and ETA with no internet.</div></div>
+    ${ids.length ? ids.map(id => `<div class="card res" data-r="${esc(id)}"><div class="top"><div><span class="num">${esc(all[id].number)}</span><b>${esc(all[id].name)}</b></div></div><div class="meta">${all[id].stops.length} stops · saved ${new Date(all[id].savedAt).toLocaleDateString()}</div></div>`).join('') : '<div class="empty">No saved routes yet. Open any bus or scheduled service while online and it will appear here.</div>'}`;
+    app.querySelectorAll('[data-r]').forEach(e => e.onclick = () => location.hash = '#/offline/' + encodeURIComponent(e.dataset.r)); return;
+  }
+  const r = all[routeId], P = cumPoly(r.polyline), total = P[P.length - 1].km;
+  const stops = r.stops.map(s => ({ ...s, km: projectOn(P, s).km }));
+  app.innerHTML = `<button class="back" onclick="location.hash='#/offline'">← Saved routes</button>
+  ${navigator.onLine ? '' : '<div class="offline">📴 Offline mode: using GPS only</div>'}
+  <div class="card"><span class="num">${esc(r.number)}</span><b>${esc(r.name)}</b>
+    <div class="bar"><i id="pbar" style="width:0%"></i></div><div class="stats"><div><b id="oProg">—</b><span>travelled</span></div><div><b id="oLeft">—</b><span>to go</span></div><div><b id="oSpd">—</b><span>speed</span></div></div>
+    <div class="meta" style="margin-top:8px" id="oNext">Press Start to use your GPS.</div>
+    <div class="row" style="margin-top:12px;align-items:flex-end"><div><label>Alarm at stop</label><select id="alStop"><option value="">No alarm</option>${stops.map((s, i) => `<option value="${i}" ${i === stops.length - 1 ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></div>
+      <div class="sm"><select id="alKm" style="width:auto"><option value="1">1 km</option><option value="2" selected>2 km</option><option value="5">5 km</option></select></div></div>
+    <button class="btn" id="oGo" style="margin-top:12px">▶ Start journey</button></div>
+  <div class="card"><b>Stops</b><ul class="tl" id="oTl">${stops.map(s => `<li id="os${s.id}"><span class="dot"></span><div class="grow"><b>${esc(s.name)}</b><small>${s.km.toFixed(1)} km from start</small></div><div class="t" data-e="${s.id}">—</div></li>`).join('')}</ul></div>`;
+  $('#oGo').onclick = async () => {
+    if (!navigator.geolocation) return $('#oNext').textContent = 'GPS not supported.';
+    unlockAudio(); offLock = await wait(); $('#oGo').style.display = 'none';
+    const samples = []; let fired = false;
+    offWatch = navigator.geolocation.watchPosition(p => {
+      const pt = { lat: p.coords.latitude, lng: p.coords.longitude }, pr = projectOn(P, pt), now = Date.now();
+      if (pr.off > 5) { $('#oNext').innerHTML = `<span style="color:var(--bad)">You are ${pr.off.toFixed(0)} km away from this route.</span>`; return }
+      samples.push({ t: now, km: pr.km }); while (samples.length > 2 && now - samples[0].t > 300000) samples.shift();
+      let spd = p.coords.speed != null && p.coords.speed * 3.6 > 3 ? p.coords.speed * 3.6 : 0;
+      if (!spd && samples.length > 1) { const a = samples[0], dt = (now - a.t) / 3600000; spd = dt > 0 ? Math.max(0, (pr.km - a.km) / dt) : 0 }
+      const eff = Math.max(15, spd || 30), left = Math.max(0, total - pr.km);
+      $('#pbar').style.width = Math.min(100, pr.km / total * 100) + '%'; $('#oProg').textContent = pr.km.toFixed(1) + ' km'; $('#oLeft').textContent = left.toFixed(1) + ' km'; $('#oSpd').textContent = Math.round(spd) + ' km/h';
+      const next = stops.find(s => s.km > pr.km + 0.05);
+      $('#oNext').innerHTML = next ? `Next stop: <b>${esc(next.name)}</b> in ${(next.km - pr.km).toFixed(1)} km (~${Math.max(1, Math.round((next.km - pr.km) / eff * 60))} min)` : 'You have reached the last stop.';
+      stops.forEach(s => { const li = document.getElementById('os' + s.id), e = app.querySelector(`[data-e="${s.id}"]`); const done = s.km <= pr.km + 0.05; li.className = done ? 'done' : next && next.id === s.id ? 'next' : ''; e.textContent = done ? 'Passed' : new Date(now + (s.km - pr.km) / eff * 3600000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) });
+      const ai = $('#alStop').value; if (ai !== '' && !fired) { const st = stops[+ai], d = hav(pt, st); if (d <= +$('#alKm').value) { fired = true; ringAlarm(`Get ready! ${st.name} is ${d < 1 ? Math.round(d * 1000) + ' m' : d.toFixed(1) + ' km'} away`) } }
+    }, e => { $('#oNext').textContent = 'GPS error: ' + e.message }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+  };
+}
+
+// ---------- SCHEDULED SERVICE (timetable) ----------
+async function sched(id, dep) {
+  closeStream();
+  app.innerHTML = `<button class="back" onclick="history.back()">← Back</button><div id="sc"><div class="empty">Loading…</div></div>`;
+  try {
+    const t = await api(`/api/timetable/${encodeURIComponent(id)}?dep=${encodeURIComponent(dep || '')}`);
+    saveRoute({ routeId: t.routeId, routeName: t.routeName, number: t.number, stops: t.stops, polyline: t.polyline });
+    $('#sc').innerHTML = `<div class="card sched"><div class="top"><div><span class="num">${esc(t.number)}</span><b>${esc(t.routeName)}</b></div><span class="pill idle">Scheduled</span></div>
+      <div class="meta" style="margin-top:8px"><span>${esc(t.type)}</span><span>Departs ${fmtT(t.dep)}</span><span>Not live: times are from the timetable</span></div>
+      <div class="meta" style="margin-top:8px">All departures: ${t.times.join(' · ')}</div></div>
+      <div class="card"><b>Stops & scheduled times</b><ul class="tl">${t.stops.map(s => `<li><span class="dot"></span><div class="grow"><b>${esc(s.name)}</b><small>${s.km.toFixed(1)} km</small></div><div class="t">${fmtT(s.scheduled)}</div></li>`).join('')}</ul></div>
+      <div class="row"><button class="btn ghost" onclick="location.hash='#/offline/${encodeURIComponent(t.routeId)}'">📴 Use offline</button><button class="btn ghost" onclick="location.hash='#/alarm'">⏰ Set alarm</button></div>`;
+  } catch (e) { $('#sc').innerHTML = `<div class="empty">${esc(e.message)}</div>` }
+}
+
+// ---------- SHARE A BUS (no account) ----------
+let shareWatch = null, wakeLock = null;
+const postJSON = async (p, body, token) => { const r = await fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: JSON.stringify(body) }); const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.status); return j };
+const sget = () => { try { return JSON.parse(sessionStorage.getItem('share')) } catch { return null } };
+const sset = v => { try { v ? sessionStorage.setItem('share', JSON.stringify(v)) : sessionStorage.removeItem('share') } catch {} };
+
+function share() {
+  closeStream();
+  const saved = sget(); if (saved) return sharing(saved);
+  let to = null;
+  app.innerHTML = `<button class="back" onclick="location.hash='#/'">← Back</button>
+  <div class="card"><b>Share the bus you're on</b>
+    <div class="meta" style="margin:6px 0 12px">Your phone's GPS becomes the live location of this bus for everyone waiting for it. Keep this screen open while you travel. Only the bus position is shown, never your name.</div>
+    <div class="ta"><label>Where is this bus going?</label><input id="to" placeholder="Destination town or stop" autocomplete="off"><ul class="sug" id="sugT"></ul></div>
+    <div class="row" style="margin-top:8px"><div><label>Route number on the bus</label><input id="num" placeholder="e.g. 5K" maxlength="8"></div>
+      <div><label>Bus type</label><select id="type"><option>Ordinary</option><option>Express</option><option>AC</option><option>Mini bus</option></select></div></div>
+    <button class="btn" id="startShare" style="margin-top:12px">Start sharing</button><div id="err" class="meta" style="color:var(--bad)"></div></div>`;
+  typeahead($('#to'), $('#sugT'), p => to = p);
+  $('#startShare').onclick = async () => {
+    const err = $('#err'); err.textContent = '';
+    if (!to) return err.textContent = 'Pick your destination from the suggestions.';
+    const btn = $('#startShare'); btn.disabled = true; btn.textContent = 'Starting…';
+    try {
+      const h = await getHere(); if (!h) throw new Error(hereMsg());
+      let name = 'My location'; try { name = (await api(`/api/reverse?lat=${h.lat}&lng=${h.lng}`)).name } catch {}
+      const r = await postJSON('/api/rider/start', { from: { ...h, name }, to, number: $('#num').value, type: $('#type').value });
+      const st = { token: r.token, busId: r.bus.id, route: r.bus.routeName }; sset(st); sharing(st);
+    } catch (e) { err.textContent = e.message; btn.disabled = false; btn.textContent = 'Start sharing' }
+  };
+}
+async function stopShare(st, msg) {
+  if (shareWatch != null) navigator.geolocation.clearWatch(shareWatch); shareWatch = null;
+  if (wakeLock) { try { wakeLock.release() } catch {} wakeLock = null }
+  try { await postJSON('/api/rider/end', {}, st.token) } catch {}
+  sset(null); if (msg) alert(msg); location.hash = '#/';
+}
+async function sharing(st) {
+  app.innerHTML = `<button class="back" onclick="location.hash='#/'">← Home</button>
+  <div class="card"><div class="big"><span class="live"></span>Sharing live</div><div class="meta" style="margin:6px 0">${esc(st.route)}</div>
+    <div class="meta" id="sst">Waiting for GPS…</div>
+    <div style="margin-top:12px" class="row"><button class="btn ghost" onclick="location.hash='#/bus/${esc(st.busId)}'">See it on the map</button><button class="btn" id="stopShare" style="background:var(--bad);color:#fff">Stop sharing</button></div>
+    <div class="meta" style="margin-top:10px">Keep this page open. Sharing stops by itself if your phone is quiet for 5 minutes.</div></div>`;
+  $('#stopShare').onclick = () => stopShare(st);
+  try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen') } catch {}
+  if (shareWatch != null) return;
+  shareWatch = navigator.geolocation.watchPosition(async p => {
+    const el = $('#sst');
+    try {
+      const r = await postJSON('/api/rider/location', { lat: p.coords.latitude, lng: p.coords.longitude, speedKmh: p.coords.speed ?? undefined }, st.token);
+      if (r.completed) return stopShare(st, 'You have reached the destination. Thanks for sharing!');
+      if (el) el.innerHTML = r.ignored ? '⚠️ Your position does not match this route, so it was not shared.' : `<span class="live"></span>Last sent ${new Date().toLocaleTimeString()}`;
+    } catch (e) { if (/expired|ended/i.test(e.message)) return stopShare(st, e.message); if (el) el.textContent = 'Connection problem, retrying…' }
+  }, e => { const el = $('#sst'); if (el) el.textContent = 'GPS error: ' + e.message }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
+}
+
 // ---------- RESULTS ----------
 async function results(f, t) {
   closeStream();
@@ -179,15 +389,24 @@ async function results(f, t) {
   const load = async () => {
     const list = $('#list'); if (!list) return;
     try {
-      const r = await api(`/api/search?fromLat=${f.lat}&fromLng=${f.lng}&toLat=${t.lat}&toLng=${t.lng}`);
-      list.innerHTML = r.length ? r.map(b => `
+      const res = await api(`/api/search?fromLat=${f.lat}&fromLng=${f.lng}&toLat=${t.lat}&toLng=${t.lng}`), r = res.live, sc = res.scheduled;
+      const liveHtml = r.map(b => `
         <div class="card res" data-b="${b.id}" data-s="${esc(b.boarding.id)}">
-          <div class="top"><div><span class="num">${esc(b.number)}</span><b>${esc(b.routeName)}</b></div><span class="pill ${/Delayed/.test(b.label) ? 'late' : /lost|reported/.test(b.label) ? 'bad' : 'ok'}">${esc(b.label)}</span></div>
+          <div class="top"><div><span class="num">${esc(b.number)}</span><b>${esc(b.routeName)}</b><span class="tag">LIVE</span></div><span class="pill ${/Delayed/.test(b.label) ? 'late' : /lost|reported/.test(b.label) ? 'bad' : 'ok'}">${esc(b.label)}</span></div>
           <div class="big" style="margin-top:8px">${etaIn(b.boarding.eta)} <span class="meta" style="display:inline">to ${esc(b.boarding.name)} · ${b.boarding.distanceKm} km away</span></div>
-          <div class="meta"><span>🚶 ${b.boarding.walkM} m to board</span><span>Arrives ${fmtT(b.destination.eta)} near ${esc(b.destination.name)}</span><span>~${b.durationMin} min</span><span>~₹${b.fareHint}</span><span>${esc(b.type)} · ${esc(b.plate)}</span></div>
+          <div class="meta"><span>🚶 ${b.boarding.walkM} m to board</span><span>Arrives ${fmtT(b.destination.eta)} near ${esc(b.destination.name)}</span><span>~${b.durationMin} min</span><span>~₹${b.fareHint}</span><span>${esc(b.type)} · ${b.crowd ? 'shared by a rider' : esc(b.plate)}</span></div>
           <div style="margin-top:10px"><button class="btn ghost">Track bus</button></div>
-        </div>`).join('') : `<div class="empty">No live buses on this trip right now.<br><small>SmartBus lists buses whose drivers are sharing GPS. Try again soon, or search another place.</small></div>`;
+        </div>`).join('');
+      const schHtml = sc.length ? `<h2>Scheduled buses (timetable, not live)</h2>` + sc.map(b => `
+        <div class="card res sched" data-t="${esc(b.id)}" data-d="${b.dep}">
+          <div class="top"><div><span class="num">${esc(b.number)}</span><b>${esc(b.routeName)}</b></div><span class="pill idle">Scheduled</span></div>
+          <div class="big" style="margin-top:8px">${fmtT(b.boarding.time)} <span class="meta" style="display:inline">at ${esc(b.boarding.name)} · in ${etaIn(b.boarding.time)}</span></div>
+          <div class="meta"><span>🚶 ${b.boarding.walkM} m to board</span><span>Arrives ~${fmtT(b.destination.time)} near ${esc(b.destination.name)}</span><span>~${b.durationMin} min</span><span>~₹${b.fareHint}</span><span>${esc(b.type)}</span></div>
+        </div>`).join('') : '';
+      list.innerHTML = (r.length ? liveHtml : (sc.length ? '<div class="meta" style="margin:4px 0 8px">No live buses right now. Scheduled buses are shown below.</div>' : '')) + schHtml
+        || `<div class="empty">No buses found on this trip.<br><small>No live bus is being shared here and no timetable is saved for it. Try again soon, or search another place.</small></div>`;
       list.querySelectorAll('[data-b]').forEach(e => e.onclick = () => location.hash = `#/bus/${e.dataset.b}?board=${encodeURIComponent(e.dataset.s)}`);
+      list.querySelectorAll('[data-t]').forEach(e => e.onclick = () => location.hash = `#/sched/${encodeURIComponent(e.dataset.t)}?dep=${e.dataset.d}`);
     } catch (e) { list.innerHTML = `<div class="empty">Couldn't load buses (${esc(e.message)}).</div>` }
   };
   await load();
@@ -202,6 +421,7 @@ async function track(busId, boardId) {
     <div class="card"><div class="row" style="align-items:flex-end"><div><label>Notify me when the bus is near</label><select id="notifyStop"></select></div>
     <div class="sm"><select id="notifyKm" style="width:auto"><option value="2">2 km</option><option value="5" selected>5 km</option><option value="10">10 km</option></select></div></div>
     <div class="row" style="margin-top:10px"><button class="btn ghost" id="notifyBtn">🔔 Notify me</button><button class="btn ghost" id="share">📤 Share live location</button></div>
+    <div class="row" style="margin-top:8px"><button class="btn ghost" id="alarmBtn">⏰ Alarm for my stop</button><button class="btn ghost" id="offBtn">📴 Use offline</button></div>
     <div class="meta" id="notifyMsg"></div></div>
     <div class="card"><b>Route & stops</b><ul class="tl" id="tl"></ul></div>`;
   const hasMap = typeof L !== 'undefined';
@@ -215,6 +435,8 @@ async function track(busId, boardId) {
     const link = `${location.origin}/#/bus/${busId}${boardId ? '?board=' + encodeURIComponent(boardId) : ''}`;
     try { if (navigator.share) await navigator.share({ title: 'Track my bus', url: link }); else { await navigator.clipboard.writeText(link); $('#notifyMsg').textContent = 'Link copied.' } } catch {}
   };
+  $('#alarmBtn').onclick = () => { const s = stopById($('#notifyStop').value); if (s) location.hash = `#/alarm?lat=${s.lat}&lng=${s.lng}&name=${encodeURIComponent(s.name)}` };
+  $('#offBtn').onclick = () => { const rid = trackStops.length && lastRouteId; if (rid) location.hash = '#/offline/' + encodeURIComponent(rid) };
   $('#notifyBtn').onclick = async () => {
     if ('Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
     notifyAt = { stopId: $('#notifyStop').value, km: +$('#notifyKm').value }; notified = false;
@@ -223,7 +445,7 @@ async function track(busId, boardId) {
 
   function render(b) {
     if (b.id !== busId) return;
-    trackStops = b.stops; const [cls, txt] = [pillCls(b), b.label];
+    trackStops = b.stops; lastRouteId = b.routeId; saveRoute({ routeId: b.routeId, routeName: b.routeName, number: b.number, stops: b.stops, polyline: b.polyline }); const [cls, txt] = [pillCls(b), b.label];
     $('#alert').innerHTML = b.alert ? `<div class="alert">⚠️ ${b.alert.kind === 'breakdown' ? 'Breakdown reported' : b.alert.kind === 'emergency' ? 'Emergency reported' : 'Route diversion'}${b.alert.note ? ': ' + esc(b.alert.note) : ''}</div>` : b.offRoute ? `<div class="alert">Bus is off its usual route.</div>` : '';
     const boardIdx = b.stops.findIndex(s => s.id === boardId);
     const watch = boardIdx >= 0 ? b.stops[boardIdx] : b.nextStop && b.stops.find(s => s.id === b.nextStop.id);
@@ -233,7 +455,7 @@ async function track(busId, boardId) {
         <div><b>${watch && !watch.passed ? etaIn(watch.eta) : '—'}</b><span>ETA ${watch ? esc(watch.name) : ''}</span></div>
         <div><b>${b.remainingKm} km</b><span>to destination</span></div>
         <div><b>${b.speedKmh} km/h</b><span>speed</span></div></div>
-      <div class="meta"><span>Next stop: <b>${b.nextStop ? esc(b.nextStop.name) : '—'}</b></span><span><span class="live"></span>Updated ${ago(b.lastUpdate)}${b.source === 'sim' ? ' · demo bus' : ''}</span></div>`;
+      <div class="meta"><span>Last crossed: <b>${(([...b.stops].reverse().find(s => s.passed)) || { name: 'not started' }).name}</b></span><span>Next stop: <b>${b.nextStop ? esc(b.nextStop.name) : '—'}</b></span><span><span class="live"></span>Updated ${ago(b.lastUpdate)}${b.source === 'sim' ? ' · demo bus' : b.crowd ? ' · shared by a rider' : ''}</span></div>`;
     $('#tl').innerHTML = b.stops.map((s, i) => {
       const isNext = b.nextStop && b.nextStop.id === s.id;
       const dl = s.delayMin;
@@ -280,9 +502,15 @@ async function route() {
   const [pathPart, qs] = location.hash.slice(1).split('?'); const [, page, id] = pathPart.split('/'); const params = new URLSearchParams(qs || '');
   if (page === 'results') return results(parsePt(params.get('f')), parsePt(params.get('t')));
   if (page === 'bus') return track(id, params.get('board'));
+  if (page === 'share') return share();
+  if (page === 'alarm') return alarmPage(params);
+  if (page === 'offline') return offlinePage(id ? decodeURIComponent(id) : null);
+  if (page === 'sched') return sched(decodeURIComponent(id), params.get('dep'));
   return home();
 }
 addEventListener('hashchange', route); route();
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('/sw.js').catch(() => {});
+addEventListener('offline', () => { if (location.hash === '' || location.hash === '#/') route() });
 </script>
 </body>
 </html>
