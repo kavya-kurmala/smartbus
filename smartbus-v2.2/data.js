@@ -41,4 +41,12 @@ const DRIVERS = [
   { id: 'D104', pin: '1234', name: 'Venkat Rao', busId: 'b4' },
 ];
 
-module.exports = { ROUTES_SEED, BUSES_SEED, DRIVERS };
+// Demo timetable (local time, 24h). Replace with real schedules, or add more from the /admin page.
+const TIMETABLES_SEED = [
+  { id: 't1', routeId: 'R1',  number: '27', type: 'Express',      times: ['05:30', '07:00', '09:00', '11:00', '13:30', '15:30', '17:30', '19:30', '21:00'] },
+  { id: 't2', routeId: 'R1R', number: '27', type: 'Express',      times: ['06:00', '08:00', '10:00', '12:30', '14:30', '16:30', '18:30', '20:30'] },
+  { id: 't3', routeId: 'R2',  number: '12', type: 'Palle Velugu', times: ['06:15', '08:15', '10:15', '12:15', '14:15', '16:15', '18:15'] },
+  { id: 't4', routeId: 'R2R', number: '12', type: 'Palle Velugu', times: ['07:00', '09:00', '11:00', '13:00', '15:00', '17:00', '19:00'] },
+];
+
+module.exports = { ROUTES_SEED, BUSES_SEED, DRIVERS, TIMETABLES_SEED };
